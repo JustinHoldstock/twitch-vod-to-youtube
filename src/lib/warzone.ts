@@ -1,0 +1,379 @@
+import type { Highlight, Segment } from '../types.ts';
+import type { OcrRead } from './keyframe-ocr.ts';
+
+/**
+ * Warzone screen detection from OCR of four crops of a 1280x720 frame:
+ * the top band (location, lobby headers), the popup row under it (Enemy Downed and friends, top right),
+ * the center (banners, unlocks, placement) and the kill feed (mid left).
+ * Tuned on Casual Battle Royale, Hajin (a sample Warzone VOD).
+ */
+
+/** ffmpeg filter that builds the stacked OCR image from one 1280x720 frame. */
+export const WARZONE_OCR_FILTER = [
+  'split=4[a][b][c][d]',
+  // Top band: location, KILLCAM, SPECTATING, FINAL KILL, lobby logo.
+  '[a]crop=1280:70:0:0[a1]',
+  // Popup row: ENEMY DOWNED, SQUAD WIPED, TEAMMATE REVIVED (top right), MAP & MODE STATS in the lobby.
+  '[b]crop=1280:95:0:72[b1]',
+  // Center and kill feed: placement banners (2ND PLACE, ENEMY VICTORY), unlocks, XP, the feed mid left.
+  '[c]crop=1280:353:0:167[c1]',
+  // Lobby mode title (CASUAL BATTLE ROYALE), bottom left.
+  '[d]crop=700:70:0:550,pad=1280:70[d1]',
+  '[a1][b1][c1][d1]vstack=4,format=gray,negate,scale=1600:-1',
+].join(';');
+
+
+export type WzState = 'lobby' | 'deploy' | 'end' | 'play';
+
+// Lobby screens. "MAP & MODE STATS" sits top right of the mode card; LOADOUTS and EDIT CUSTOM CLASS only show before a match.
+// In-match loadout drops show SELECT CLASS, so that one is not a lobby marker.
+const LOBBY = /MAP\s*&?\s*MODE|MODE\s*STATS|LOADOUTS|EDIT\s*CUSTOM/;
+// The plane: "CHOOSE A LANDING ZONE", "ENTERING THE WARZONE".
+const DEPLOY = /LANDING\s*ZONE|ENTERING\s*THE\s*WAR/;
+// End of match screen: placement or ENEMY VICTORY over a stats row (KILLS, E/D RATIO, DAMAGE).
+const PLACE = /\b(\d{1,2})\s*(?:ST|ND|RD|TH)\s*PLACE/;
+const END = /\d{1,2}\s*(?:ST|ND|RD|TH)\s*PLACE|ENEMY\s*VICTORY|KILLS\s*E?\/?D\s*RATI|D\s*RATI\w*\s*DAMAGE/;
+
+export function classifyWz(text: string): WzState {
+  const up = text.toUpperCase();
+  if (END.test(up)) return 'end';
+  if (DEPLOY.test(up)) return 'deploy';
+  if (LOBBY.test(up)) return 'lobby';
+  return 'play';
+}
+
+export interface WzFrame extends OcrRead {
+  state: WzState;
+}
+
+export function looksLikeWarzone(frames: WzFrame[]): boolean {
+  return frames.some((f) => f.state === 'deploy' || f.state === 'end');
+}
+
+/** 1 for a win, 2 for second, and so on. Undefined when the end screen showed ENEMY VICTORY or no placement was read. */
+export function placementOf(texts: string[]): number | undefined {
+  const reads: number[] = [];
+  for (const t of texts) {
+    const up = t.toUpperCase();
+    const m = up.match(PLACE);
+    if (m) reads.push(Number(m[1]));
+    else if (/VICTORY/.test(up.replace(/\s+/g, '')) && !/ENEMY/.test(up)) reads.push(1);
+  }
+  if (!reads.length) return undefined;
+  const counts = new Map<number, number>();
+  for (const r of reads) counts.set(r, (counts.get(r) ?? 0) + 1);
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]![0];
+}
+
+export function placeLabel(p: number | undefined): string {
+  if (p === undefined) return 'eliminated';
+  if (p === 1) return 'win';
+  const suffix = p % 10 === 1 && p !== 11 ? 'st' : p % 10 === 2 && p !== 12 ? 'nd' : p % 10 === 3 && p !== 13 ? 'rd' : 'th';
+  return `${p}${suffix} place`;
+}
+
+export interface WzSegmentOptions {
+  /** Seconds kept after the end screen first shows, so the placement banner is in the cut. */
+  endTailSec: number;
+  /** Consecutive lobby frames that mean the match is over (no end screen seen). */
+  lobbyRunToEnd: number;
+  /** How long after the last lobby frame the plane can show and still be the match start. */
+  deployGraceSec: number;
+  minMatchSec: number;
+  /** Seconds before the plane kept at the start. */
+  deployLeadSec: number;
+}
+
+export const DEFAULT_WZ_SEGMENT_OPTIONS: WzSegmentOptions = {
+  endTailSec: 6,
+  lobbyRunToEnd: 3,
+  deployGraceSec: 300,
+  minMatchSec: 180,
+  deployLeadSec: 4,
+};
+
+/**
+ * Pairs starts and ends into matches.
+ * Start: the plane (landing zone prompt) after the lobby. If no plane is read within the grace window, the first non-lobby frame.
+ * End: the end screen (placement or ENEMY VICTORY with the stats row). If the squad backs out, the lobby.
+ * Deaths, the Gulag, killcams and spectating stay inside the match: Warzone has redeploys.
+ */
+export function findWarzoneMatches(frames: WzFrame[], opts: WzSegmentOptions = DEFAULT_WZ_SEGMENT_OPTIONS): Segment[] {
+  const out: Segment[] = [];
+  let start: number | undefined;
+  let lastLobby = -Infinity;
+  let lastPlay = 0;
+  let lobbyRun = 0;
+
+  const push = (end: number, label: string) => {
+    if (start !== undefined && end - start >= opts.minMatchSec) {
+      out.push({ index: out.length, game: 'warzone', kind: 'match', start, end, label });
+    }
+    start = undefined;
+    lobbyRun = 0;
+  };
+
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i]!;
+    if (start === undefined) {
+      if (f.state === 'lobby') {
+        lastLobby = f.t;
+        continue;
+      }
+      if (f.state === 'deploy') {
+        start = Math.max(0, f.t - opts.deployLeadSec);
+        lastPlay = f.t;
+        continue;
+      }
+      if (f.state === 'play') {
+        // Wait for the plane, unless it never shows (joined mid-match, or OCR missed it).
+        // A lobby or plane frame coming up means we are still in menus or the warm-up.
+        const next = frames.slice(i + 1).find((g) => g.t - f.t <= opts.deployGraceSec && (g.state === 'deploy' || g.state === 'lobby'));
+        if (!next && f.t - lastLobby > 4) {
+          start = Math.max(0, f.t - 2);
+          lastPlay = f.t;
+        }
+      }
+      continue;
+    }
+
+    if (f.state === 'end') {
+      const texts: string[] = [];
+      let j = i;
+      while (j < frames.length && frames[j]!.t - f.t < 30) {
+        if (frames[j]!.state === 'end') texts.push(frames[j]!.text);
+        j++;
+      }
+      const place = placementOf(texts);
+      push(f.t + opts.endTailSec, `Casual Battle Royale: ${placeLabel(place)}`);
+      // Skip the rest of the post-match screens up to the next lobby or plane.
+      while (j < frames.length && frames[j]!.state !== 'lobby' && frames[j]!.state !== 'deploy') j++;
+      i = j - 1;
+      continue;
+    }
+    if (f.state === 'lobby') {
+      lobbyRun++;
+      if (lobbyRun >= opts.lobbyRunToEnd) {
+        push(lastPlay + 2, 'Casual Battle Royale (left early)');
+        lastLobby = f.t;
+      }
+      continue;
+    }
+    lobbyRun = 0;
+    lastPlay = f.t;
+  }
+  if (start !== undefined) push(lastPlay + 2, 'Casual Battle Royale (stream ended)');
+  return out;
+}
+
+/** Placement read from a segment label, for scoring. */
+export function placementFromLabel(label?: string): number | undefined {
+  if (!label) return undefined;
+  if (/: win$/.test(label)) return 1;
+  const m = label.match(/: (\d+)\w\w place/);
+  return m ? Number(m[1]) : undefined;
+}
+
+// ---------- Highlight events ----------
+
+export type WzEventKind = 'kill' | 'down' | 'elimination' | 'squad-wipe' | 'headshot' | 'vehicle';
+
+export interface WzEvent {
+  t: number;
+  kind: WzEventKind;
+  detail?: string;
+  weight: number;
+}
+
+const EVENT_WEIGHT: Record<WzEventKind, number> = { kill: 3, down: 2, elimination: 1, 'squad-wipe': 6, headshot: 1, vehicle: 5 };
+
+/**
+ * The player's own popups. ENEMY DOWNED and SQUAD WIPED pop top right for the player's own downs and wipes only.
+ * ELIMINATION and HEADSHOT show in the XP stack. Vehicle and helicopter kills are matched loosely
+ * since none showed up in the tuning VOD.
+ */
+export function parseEvents(read: OcrRead): WzEvent[] {
+  const out: WzEvent[] = [];
+  const text = read.text;
+  // OCR clips the start of ENEMY over snow ("ERGY DOWNED", "eM DOWNED"). TEAMMATE DOWN never says DOWNED.
+  // The tac map legend says "downed" in lower case, so the loose form only matches caps.
+  const down =
+    text.match(/ENEMY\W{0,3}\s*DOWN\w*\W*([A-Z0-9_]{3,}(?:_[A-Z0-9]+)?)?/i) ?? text.match(/\b[A-Z]{0,5}\s?DOWNED\W*([A-Z0-9_]{3,}(?:_[A-Z0-9]+)?)?/);
+  if (down) {
+    const name = down[1]?.toUpperCase();
+    const detail = name && !/^(SQUA|WIPE|TEAM|ELIM|NEW|XP)/.test(name) ? name : undefined;
+    out.push({ t: read.t, kind: 'down', detail, weight: EVENT_WEIGHT.down });
+  }
+  if (/SQUA\w{0,2}\s*WIPE|\bWIPED?\b(?!S)/i.test(text)) out.push({ t: read.t, kind: 'squad-wipe', weight: EVENT_WEIGHT['squad-wipe'] });
+  // Uppercase only: lowercase "elimination" is mode and challenge text.
+  if (/\bELIMINATION\b/.test(text)) out.push({ t: read.t, kind: 'elimination', weight: EVENT_WEIGHT.elimination });
+  if (/\bHEADSHOT\b/.test(text)) out.push({ t: read.t, kind: 'headshot', weight: EVENT_WEIGHT.headshot });
+  if (/HELI\w*\s*(?:DESTROY|DOWN)|DESTROY\w*\s*(?:HELI|VEHICLE|CHOPPER)|VEHICLE\s*DESTROY|AIRCRAFT\s*DESTROY/i.test(text)) {
+    out.push({ t: read.t, kind: 'vehicle', weight: EVENT_WEIGHT.vehicle });
+  }
+  return out;
+}
+
+/**
+ * One event per popup on screen. A popup stays up for several keyframes, so reads of the same kind
+ * that follow each other with no gap longer than 4s are one popup, unless a different downed name was read.
+ */
+export function dedupeEvents(events: WzEvent[]): WzEvent[] {
+  const sorted = [...events].sort((a, b) => a.t - b.t);
+  const out: WzEvent[] = [];
+  const last = new Map<WzEventKind, { ev: WzEvent; seen: number }>();
+  for (const e of sorted) {
+    const prev = last.get(e.kind);
+    const same = prev && e.t - prev.seen <= 4 && !(e.kind === 'down' && e.detail && prev.ev.detail && !similar(e.detail, prev.ev.detail));
+    if (same) {
+      prev.seen = e.t;
+      if (!prev.ev.detail && e.detail) prev.ev.detail = e.detail;
+      continue;
+    }
+    const ev = { ...e };
+    out.push(ev);
+    last.set(e.kind, { ev, seen: e.t });
+  }
+  return out;
+}
+
+function similar(a: string, b: string): boolean {
+  const n = Math.min(a.length, b.length, 5);
+  return a.slice(0, n) === b.slice(0, n);
+}
+
+export interface WzHighlightOptions {
+  clusterGapSec: number;
+  leadSec: number;
+  tailSec: number;
+  maxSec: number;
+  /** Seconds of match before the end screen that count as the run-up to a top finish. */
+  runUpSec: number;
+  /** Placements at or better than this get a run-up candidate. */
+  runUpMaxPlace: number;
+}
+
+export const DEFAULT_WZ_HIGHLIGHT_OPTIONS: WzHighlightOptions = {
+  clusterGapSec: 15,
+  leadSec: 15,
+  tailSec: 5,
+  maxSec: 60,
+  runUpSec: 55,
+  runUpMaxPlace: 2,
+};
+
+export interface AudioScorer {
+  /** Average level of a window above the match median, in standard deviations, floored at 0. */
+  loudness(start: number, end: number): number;
+  /** True if a sharp spike (explosion-like) sits inside the window. */
+  spike(start: number, end: number): boolean;
+}
+
+/**
+ * Groups events into moments and scores them.
+ * A down or vehicle kill with an audio spike next to it counts as an explosive kill and scores extra.
+ * Matches that ended in a win or 2nd place get a run-up candidate: the last stretch before the end screen, banner included.
+ */
+export function warzoneHighlights(
+  events: WzEvent[],
+  segments: Segment[],
+  audio: AudioScorer,
+  opts: WzHighlightOptions = DEFAULT_WZ_HIGHLIGHT_OPTIONS,
+): Highlight[] {
+  const out: Highlight[] = [];
+  const describe = (e: WzEvent, explosive: boolean): string =>
+    `${e.kind}${e.detail ? ` ${e.detail}` : ''}${explosive ? ' (explosion)' : ''} @${Math.round(e.t)}`;
+
+  for (const seg of segments) {
+    const inSeg = events.filter((e) => e.t >= seg.start && e.t <= seg.end);
+    const place = placementFromLabel(seg.label);
+    let runUp: Highlight | undefined;
+
+    if (place !== undefined && place <= opts.runUpMaxPlace) {
+      // seg.end is endTailSec after the end screen first shows, so this keeps the banner.
+      const end = seg.end;
+      const start = Math.max(seg.start, end - opts.runUpSec);
+      const inside = inSeg.filter((e) => e.t >= start && e.t <= end);
+      const evScore = inside.reduce((s, e) => s + e.weight + (audio.spike(e.t - 4, e.t + 1) ? 2 : 0), 0);
+      const bonus = place === 1 ? 10 : 7;
+      const loud = audio.loudness(start, end);
+      runUp = {
+        start,
+        end,
+        score: Math.round((evScore + bonus + loud) * 100) / 100,
+        reasons: [`run-up to ${placeLabel(place)}`, ...inside.map((e) => describe(e, audio.spike(e.t - 4, e.t + 1))), `audio +${loud.toFixed(2)}`],
+        segmentIndex: seg.index,
+      };
+      out.push(runUp);
+    }
+
+    let group: WzEvent[] = [];
+    const flush = () => {
+      if (!group.length) return;
+      const end = Math.min(seg.end, group[group.length - 1]!.t + opts.tailSec);
+      const start = Math.max(seg.start, group[0]!.t - opts.leadSec, end - opts.maxSec);
+      group = [];
+      // Moments inside the run-up window are already covered by it.
+      if (runUp && start < runUp.end && end > runUp.start && end - Math.max(start, runUp.start) > (end - start) / 2) return;
+      const inside = events.filter((e) => e.t >= start && e.t <= end);
+      let evScore = 0;
+      const reasons: string[] = [];
+      for (const e of inside) {
+        const explosive = (e.kind === 'kill' || e.kind === 'vehicle') && audio.spike(e.t - 4, e.t + 1);
+        evScore += e.weight + (explosive ? 2 : 0);
+        reasons.push(describe(e, explosive));
+      }
+      const kills = inside.filter((e) => e.kind === 'kill').length;
+      if (kills >= 2) evScore += 2 * (kills - 1);
+      const loud = audio.loudness(start, end);
+      out.push({
+        start,
+        end,
+        score: Math.round((evScore + loud) * 100) / 100,
+        reasons: [...(kills >= 2 ? [`${kills} kills`] : []), ...reasons, `audio +${loud.toFixed(2)}`],
+        segmentIndex: seg.index,
+      });
+    };
+    for (const e of inSeg) {
+      if (group.length && e.t - group[group.length - 1]!.t > opts.clusterGapSec) flush();
+      group.push(e);
+    }
+    flush();
+  }
+  return out.sort((a, b) => b.score - a.score);
+}
+
+// ---------- Kill counter ----------
+
+/** The kill count, top right (third counter, under the skull). Small at 720p, so it is scaled up for tesseract. */
+export const KILLS_OCR_FILTER = 'crop=40:24:1222:40,format=gray,scale=200:-1,negate';
+export const KILLS_TESS_ARGS = ['-c', 'tessedit_char_whitelist=0123456789'];
+
+/**
+ * Kill events from the counter. Reads are noisy (4 and 7 swap, the counter hides behind scopes and menus),
+ * so a new count is accepted only when it is 1 to 3 above the current one and read `confirmReads` more times within `confirmSec`. Each step becomes one kill event per kill,
+ * at the first read of the new count. The counter resets every match.
+ */
+export function killEvents(reads: OcrRead[], segments: Segment[], confirmSec = 14, confirmReads = 2): WzEvent[] {
+  const out: WzEvent[] = [];
+  for (const seg of segments) {
+    const inSeg = reads
+      .filter((r) => r.t >= seg.start && r.t <= seg.end)
+      .map((r) => ({ t: r.t, v: /^\d{1,2}$/.test(r.text.replace(/\s/g, '')) ? Number(r.text.replace(/\s/g, '')) : NaN }))
+      .filter((r) => !Number.isNaN(r.v));
+    let cur = 0;
+    for (let i = 0; i < inSeg.length; i++) {
+      const r = inSeg[i]!;
+      // Tesseract drops the thin 1 of a two-digit count, so "2" after 9 kills may be 12.
+      const cands = cur >= 9 && r.v < 10 ? [r.v, r.v + 10] : [r.v];
+      const c = cands.find((v) => v > cur && v <= cur + 3);
+      if (c === undefined) continue;
+      const same = (v: number) => v === c || (c >= 10 && v === c - 10);
+      const seen = inSeg.slice(i + 1).filter((o) => o.t - r.t <= confirmSec && same(o.v)).length;
+      if (seen < confirmReads) continue;
+      for (let k = cur + 1; k <= c; k++) out.push({ t: r.t, kind: 'kill', detail: `#${k}`, weight: EVENT_WEIGHT.kill });
+      cur = c;
+    }
+  }
+  return out;
+}

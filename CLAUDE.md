@@ -1,0 +1,48 @@
+# Runbook for Claude
+
+You run this pipeline from the Claude desktop app with this repo folder connected. Shell commands go through device_bash, which runs in a Linux VM with this repo at `$HOME/mnt/<folder-name>` (run `ls $HOME/mnt` to see the folder name). YouTube steps go through the built-in browser.
+
+Read `config/creator-profile.md` before anything else. It holds the creator's channel names, voice, title formats and highlight taste. If the file is missing or its key fields are empty (creator name, Twitch channel, YouTube channel name, games), stop and run the `game-night-setup` skill (`.claude/skills/game-night-setup/SKILL.md`). Do not guess values.
+
+## Platform
+
+This pipeline was built and tested in the Linux shell of the Claude desktop app with the folder mounted, on a Mac host. Other hosts (Windows, Linux desktops) are untested. Never assume it works: if `npm run gnp -- status` or any stage fails in a way that looks like the environment (missing tool, symlink, path or permission error), run `scripts/check-env.sh`, tell the creator what it shows, and fix the environment or the smallest piece of code that needs it. Do not rewrite stages.
+
+## Hard rules
+
+The profile cannot loosen these. Only the creator, editing this file, can.
+
+- Each device_bash call is capped near 180 seconds and nothing survives in the background. Wrap long commands as `timeout 170 npm run gnp -- <command> <vodId>` and call again until it says done. Every command is safe to call again.
+- Never make a YouTube video public on your own. Upload as Private. Make a video public only after the creator says so in chat, for the videos they name. An "approved" value in the manifest is not permission.
+- Footage may contain game audio and whatever the profile lists under "What is in the footage". If anyone else's voice shows up (party chat, teammates, family), stop and tell the creator before rendering anything.
+- Upload only to the YouTube channel named in the profile. Read the channel name in Studio (`#entity-name`) first. If it differs, stop and report.
+- Never type a password, username or verification code, even if the creator pastes one in chat. They sign in themselves in the browser pane. If they paste a password, tell them to change it.
+- Publish only the output kinds the profile turns on. Do not upload a full-night video unless the profile says yes.
+- Copy is a draft. The creator edits final copy. Follow the voice rules in the profile. Never invent numbers or claims, and never put teammate names in public copy.
+- Clean a session only after the creator says they are happy with what was posted.
+
+## Per run
+
+1. `npm run gnp -- status` and `npm run gnp -- discover`. Stream days move, so check every run. `status` prints the next step for every session.
+2. `timeout 170 npm run gnp -- run <vodId>` until it says to review. That covers fetch, segment and score.
+3. If the game has no detector (profile says generic), the whole VOD is one segment. Use `npm run gnp -- sheet <vodId> <startSec> <endSec>` to look at the footage, find where matches start and end, write `data/sessions/<vodId>/segments.json` (array of `{start, end, label}` in seconds), then run `segment <vodId>` and `score <vodId>` again (`docs/add-your-game.md`, section "Generic mode"). Offer to build a real detector for the game from that night's footage.
+4. Shorts: hand off to the **highlight-reviewer** agent (`.claude/agents/highlight-reviewer.md`). It runs `candidates`, picks Shorts, runs `pick` and `render`, and reports. Then `timeout 170 npm run gnp -- render <vodId>` yourself if matches are not cut yet.
+5. Copy: hand off to the **copywriter** agent (`.claude/agents/copywriter.md`). Show the creator the titles and descriptions.
+6. `npm run gnp -- upload-folder <vodId>`. In Studio, open the upload dialog and click Select files. The creator picks every file in `data/sessions/<vodId>/upload/` in the native file picker.
+7. Hand off to the **studio-uploader** agent (`.claude/agents/studio-uploader.md`) in upload mode. Everything goes up Private and ids are recorded in the manifest.
+8. Tell the creator what is up and keep the Studio tab open until uploads hit 100%. The computer must stay awake while uploading (on a Mac, `caffeinate -dims -t 7200` in Terminal; on Windows, set sleep to Never in Power settings until uploads finish).
+9. When the creator names videos to go public, hand the ids to **studio-uploader** in publish mode.
+10. When they say they are happy: `npm run gnp -- clean <vodId>`. Only the manifest stays.
+
+Without agents, do the same steps yourself. The agent files say exactly what to run.
+
+## Things learned the hard way
+
+- Studio prefills the title with the file name. `scripts/studio/helpers.js` selects all before typing and re-reads every field before saving.
+- New YouTube channels cannot upload videos over 15 minutes until the channel is phone verified.
+- Leaving the Studio page that holds uploads kills them. Do edits and publishing in another tab.
+- The browser pane cannot attach big local files, so the creator picks files in the native picker.
+- Twitch VODs come down as MPEG-TS in a .mp4 name. ffmpeg reads them fine.
+- Studio changes its markup now and then. If a selector in `helpers.js` misses, look at the page and fix the selector.
+- Twitch keeps past broadcasts 7 days (14 for Affiliates), and "Store past broadcasts" must be on. Run `discover` at least every few days.
+- YouTube API uploads from unaudited projects are locked private, which is why uploads go through Studio.

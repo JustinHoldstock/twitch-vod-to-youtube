@@ -1,0 +1,10 @@
+{
+  "twitchChannel": "",
+  "dataDir": "data",
+  "games": {
+    "warzone": { "titleMatch": ["Call of Duty", "Warzone"] },
+    "gears-e-day": { "titleMatch": ["Gears of War", "E-Day"] }
+  },
+  "shorts": { "count": 3, "maxSeconds": 60, "width": 1080, "height": 1920 },
+  "highlights": { "targetSeconds": 0 }
+}
