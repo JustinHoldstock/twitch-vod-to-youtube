@@ -1,6 +1,6 @@
 import { mkdir, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { concat, cutCopy, cutEncode, cutVertical } from '../lib/ffmpeg.ts';
+import { concat, cutEncode, cutQuality, cutVertical } from '../lib/ffmpeg.ts';
 import { sessionDir, setStage, writeManifest } from '../manifest.ts';
 import type { Highlight, OutputItem, PipelineConfig, SessionManifest } from '../types.ts';
 
@@ -48,7 +48,7 @@ export async function render(config: PipelineConfig, m: SessionManifest): Promis
     // No full-night upload: matches, an optional reel and Shorts only.
     for (const s of m.segments) {
       const file = path.join(out, 'matches', `${pad(s.index + 1)}-${s.game}.mp4`);
-      await once(file, (tmp) => cutCopy(src, tmp, s.start, s.end));
+      await once(file, (tmp) => cutQuality(src, tmp, s.start, s.end, `${file}.chunks`));
       outputs.push({ id: `${m.vodId}-match-${s.index}`, kind: 'match', file, durationSec: s.end - s.start, review: 'pending', ...(s.label ? { title: s.label } : {}) });
     }
 
@@ -80,7 +80,12 @@ export async function render(config: PipelineConfig, m: SessionManifest): Promis
       outputs.push({ id: `${m.vodId}-short-${i}`, kind: 'short', file, durationSec: end - h.start, review: 'pending' });
     }
 
-    m.outputs = outputs;
+    // Keep copy, review state and YouTube ids from an earlier render of the same outputs.
+    const prev = new Map(m.outputs.map((o) => [o.id, o]));
+    m.outputs = outputs.map((o) => {
+      const p = prev.get(o.id);
+      return p ? { ...o, ...p, file: o.file, durationSec: o.durationSec } : o;
+    });
     setStage(m, 'render', 'done');
   } catch (err) {
     setStage(m, 'render', 'failed', String(err));
