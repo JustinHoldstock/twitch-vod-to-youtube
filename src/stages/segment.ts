@@ -4,7 +4,7 @@ import { run } from '../lib/exec.ts';
 import { probeStartTime } from '../lib/ffmpeg.ts';
 import { classify, findGearsMatches, GEARS_OCR_FILTER, looksLikeGears, type FrameRead, type StateFrame } from '../lib/gears.ts';
 import { ocrKeyframes } from '../lib/keyframe-ocr.ts';
-import { classifyWz, findWarzoneMatches, looksLikeWarzone, WARZONE_OCR_FILTER, type WzFrame } from '../lib/warzone.ts';
+import { classifyWz, findWarzoneMatches, looksLikeWarzone, placeLabel, readEndBanner, WARZONE_OCR_FILTER, type WzFrame } from '../lib/warzone.ts';
 import { sessionDir, setStage, writeManifest } from '../manifest.ts';
 import type { GameId, PipelineConfig, Segment, SessionManifest } from '../types.ts';
 
@@ -120,6 +120,12 @@ async function segmentWarzone(config: PipelineConfig, m: SessionManifest, deadli
     throw new Error('segment: title says Warzone but no plane or end screen was found. Check the title or the footage.');
   }
   m.segments = findWarzoneMatches(frames);
+  // Read the VICTORY / placement banner from plain full-resolution crops around each end.
+  for (const seg of m.segments) {
+    if (!/: eliminated$/.test(seg.label ?? '')) continue;
+    const p = await readEndBanner(m.sourceFile!, seg.end, path.join(dir, 'banner'));
+    if (p !== undefined) seg.label = `Casual Battle Royale: ${placeLabel(p)}`;
+  }
 }
 
 export async function segment(config: PipelineConfig, m: SessionManifest): Promise<void | 'partial'> {

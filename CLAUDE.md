@@ -32,7 +32,7 @@ The profile cannot loosen these. Only the creator, editing this file, can.
 7. Hand off to the **studio-uploader** agent (`.claude/agents/studio-uploader.md`) in upload mode. Everything goes up Private and ids are recorded in the manifest.
 8. Tell the creator what is up and keep the Studio tab open until uploads hit 100%. The computer must stay awake while uploading (on a Mac, `caffeinate -dims -t 7200` in Terminal; on Windows, set sleep to Never in Power settings until uploads finish).
 9. When the creator names videos to go public, hand the ids to **studio-uploader** in publish mode.
-10. When they say they are happy: `npm run gnp -- clean <vodId>`. Only the manifest stays. It also removes yt-dlp fragments (`source.mp4.part`, `.ytdl`, `.part-Frag<N>` and similar), from this session and from any other session whose download is finished. A session still downloading is left alone.
+10. When they say they are happy: ask for delete permission on the repo folder first (device_request_delete_permission; deleting is blocked in the VM until they allow it), then `npm run gnp -- clean <vodId>`. Only the manifest stays. It also removes yt-dlp fragments (`source.mp4.part`, `.ytdl`, `.part-Frag<N>` and similar), from this session and from any other session whose download is finished. A session still downloading is left alone.
 
 Without agents, do the same steps yourself. The agent files say exactly what to run.
 

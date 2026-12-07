@@ -29,10 +29,12 @@ export type WzState = 'lobby' | 'deploy' | 'end' | 'play';
 // In-match loadout drops show SELECT CLASS, so that one is not a lobby marker.
 const LOBBY = /MAP\s*&?\s*MODE|MODE\s*STATS|LOADOUTS|EDIT\s*CUSTOM/;
 // The plane: "CHOOSE A LANDING ZONE", "ENTERING THE WARZONE".
-const DEPLOY = /LANDING\s*ZONE|ENTERING\s*THE\s*WAR/;
+// Some modes skip the plane: the SELECT CLASS screen right after the lobby is the start (Casual BR on Hajin, Dec 7 2026).
+const DEPLOY = /LANDING\s*ZONE|ENTERING\s*THE\s*WAR|SELECT\s*CLASS/;
 // End of match screen: placement or ENEMY VICTORY over a stats row (KILLS, E/D RATIO, DAMAGE).
 const PLACE = /\b(\d{1,2})\s*(?:ST|ND|RD|TH)\s*PLACE/;
-const END = /\d{1,2}\s*(?:ST|ND|RD|TH)\s*PLACE|ENEMY\s*VICTORY|KILLS\s*E?\/?D\s*RATI|D\s*RATI\w*\s*DAMAGE/;
+// A win shows VICTORY over CONTRACTS / KILLS / DEATHS / ASSISTS / TOTAL DAMAGE, under a MATCH SUMMARY tab.
+const END = /\d{1,2}\s*(?:ST|ND|RD|TH)\s*PLACE|ENEMY\s*VICTORY|KILLS\s*E?\/?D\s*RATI|D\s*RATI\w*\s*DAMAGE|MATCH\s*SUMMARY|TOTAL\s*DAMAGE/;
 
 export function classifyWz(text: string): WzState {
   const up = text.toUpperCase();
@@ -376,4 +378,28 @@ export function killEvents(reads: OcrRead[], segments: Segment[], confirmSec = 1
     }
   }
   return out;
+}
+
+/**
+ * The VICTORY banner (bottom left of the match summary) is too stylised for the stacked keyframe OCR,
+ * but reads fine from a plain full-resolution crop. Samples a few frames around a match end and
+ * returns the label placement ("win", "2nd place") or undefined when nothing was read.
+ */
+export async function readEndBanner(src: string, endT: number, workDir: string): Promise<number | undefined> {
+  const { mkdir } = await import('node:fs/promises');
+  const { run } = await import('./exec.ts');
+  await mkdir(workDir, { recursive: true });
+  const texts: string[] = [];
+  for (let k = 0; k < 9; k++) {
+    const t = Math.max(0, endT - 20 + k * 2.5);
+    const png = `${workDir}/banner-${k}.png`;
+    try {
+      await run('ffmpeg', ['-v', 'error', '-y', '-ss', String(t), '-i', src, '-frames:v', '1', '-vf', 'crop=in_w*0.47:in_h*0.102:0:in_h*0.87', png]);
+      const r = await run('tesseract', [png, '-', '--psm', '11']);
+      texts.push(r.stdout);
+    } catch {
+      /* a missed frame is fine */
+    }
+  }
+  return placementOf(texts);
 }
