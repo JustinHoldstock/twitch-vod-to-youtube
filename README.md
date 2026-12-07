@@ -26,7 +26,7 @@ discover -> fetch -> segment -> score -> render -> review -> upload (private) ->
 | picks and copy | highlight-reviewer and copywriter agents | creator edits final copy |
 | upload | studio-uploader agent in YouTube Studio | always Private |
 | publish | studio-uploader agent | only videos the creator names in chat |
-| clean | `clean` deletes a session's video files once all public | |
+| clean | `clean` deletes a session's video files and yt-dlp fragments once all public | |
 
 Each session lives in `data/sessions/<vodId>/` with a `manifest.json` that tracks every stage and output.
 
