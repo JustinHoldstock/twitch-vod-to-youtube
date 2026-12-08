@@ -38,6 +38,8 @@ Without agents, do the same steps yourself. The agent files say exactly what to 
 
 ## Things learned the hard way
 
+- Blocky patches in a cut are usually already in the Twitch VOD (about 6000 kbps, fast scope or camera moves). The match cut is re-encoded at up to 10 Mbps and keeps them. To check, decode the source and the cut straight through from the start and compare frames at the same elapsed time. Do not compare with `-ss` on the source: seeking an MPEG-TS file lands in the wrong place and gives false results.
+- Match cuts are encoded in 60 second chunks. On Dec 8 2026 one chunk start (6:00 in the first match) came out with about 4.5 seconds of black that the source did not have. After rendering, scan the cut's keyframes (`ffmpeg -skip_frame nokey -i cut.mp4 -vf showinfo -f null -`, black is a luma mean near 16) and check any dark keyframe within 9 seconds of a multiple of 60 against the source before uploading. Real in-game blackouts also show up, so compare first.
 - A segment labelled `placement not read` has no verified result. Never write a place or "win" in copy for it. Pull a frame near the end (`ffmpeg -ss <end-10> -i source.mp4 -frames:v 1 -vf scale=960:-1 f.jpg`, then stage and look at it) and read the screen. The AFTER ACTION REPORT font makes OCR read 9TH as STH. An orange VICTORY with ENEMY OPERATORS means another squad won and the player's place is not on that screen.
 - The stream can start mid match. Segment starts at 0:00 when gameplay comes before the first lobby and an end screen follows.
 - Studio prefills the title with the file name. `scripts/studio/helpers.js` selects all before typing and re-reads every field before saving.
