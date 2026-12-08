@@ -121,9 +121,14 @@ async function segmentWarzone(config: PipelineConfig, m: SessionManifest, deadli
   }
   m.segments = findWarzoneMatches(frames);
   // Read the VICTORY / placement banner from plain full-resolution crops around each end.
+  // The end screen was missed or its placement unreadable: look again at full resolution. A "left early" match
+  // gets a longer look back, since its end is the lobby and the summary screen is well before that.
   for (const seg of m.segments) {
-    if (!/: eliminated$/.test(seg.label ?? '')) continue;
-    const p = await readEndBanner(m.sourceFile!, seg.end, path.join(dir, 'banner'));
+    const label = seg.label ?? '';
+    const early = /\(left early\)$/.test(label);
+    if (!early && !/: placement not read$/.test(label)) continue;
+    const win = early ? { back: 60, step: 4, count: 16 } : undefined;
+    const p = await readEndBanner(m.sourceFile!, seg.end, path.join(dir, 'banner'), win);
     if (p !== undefined) seg.label = `Casual Battle Royale: ${placeLabel(p)}`;
   }
 }

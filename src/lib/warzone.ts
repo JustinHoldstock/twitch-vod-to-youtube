@@ -32,9 +32,12 @@ const LOBBY = /MAP\s*&?\s*MODE|MODE\s*STATS|LOADOUTS|EDIT\s*CUSTOM/;
 // Some modes skip the plane: the SELECT CLASS screen right after the lobby is the start (Casual BR on Hajin, Dec 7 2026).
 const DEPLOY = /LANDING\s*ZONE|ENTERING\s*THE\s*WAR|SELECT\s*CLASS/;
 // End of match screen: placement or ENEMY VICTORY over a stats row (KILLS, E/D RATIO, DAMAGE).
-const PLACE = /\b(\d{1,2})\s*(?:ST|ND|RD|TH)\s*PLACE/;
+const PLACE = /\b(\d{1,2})\W{0,2}(?:ST|ND|RD|TH)\s*PLACE/;
 // A win shows VICTORY over CONTRACTS / KILLS / DEATHS / ASSISTS / TOTAL DAMAGE, under a MATCH SUMMARY tab.
-const END = /\d{1,2}\s*(?:ST|ND|RD|TH)\s*PLACE|ENEMY\s*VICTORY|KILLS\s*E?\/?D\s*RATI|D\s*RATI\w*\s*DAMAGE|MATCH\s*SUMMARY|TOTAL\s*DAMAGE/;
+// Some matches show the AFTER ACTION REPORT ("PLACED 9TH") instead of the MATCH SUMMARY. OCR garbles both words and the digit.
+const END = /\d{1,2}\s*(?:ST|ND|RD|TH)\s*PLACE|ENEMY\s*VICTORY|KILLS\s*E?\/?D\s*RATI|D\s*RATI\w*\s*DAMAGE|MATCH\s*SUMMARY|TOTAL\s*DAMAGE|ACTION\s*REP|PLACED\s*\w{1,2}\s*(?:ST|ND|RD|TH)\b/;
+// Placement on the AFTER ACTION REPORT, read from a full-resolution crop only. The stacked keyframe OCR turns 9TH into STH or 8TH.
+const AAR_PLACE = /PLACED\s*(\d{1,2})\s*(?:ST|ND|RD|TH)/;
 
 export function classifyWz(text: string): WzState {
   const up = text.toUpperCase();
@@ -52,14 +55,28 @@ export function looksLikeWarzone(frames: WzFrame[]): boolean {
   return frames.some((f) => f.state === 'deploy' || f.state === 'end');
 }
 
-/** 1 for a win, 2 for second, and so on. Undefined when the end screen showed ENEMY VICTORY or no placement was read. */
+/** 1 for a win, 2 for second, and so on. Undefined when the end screen showed ENEMY VICTORY or no placement was read (never guess: look at the frame). */
 export function placementOf(texts: string[]): number | undefined {
-  const reads: number[] = [];
+  const places: number[] = [];
+  const wins: number[] = [];
   for (const t of texts) {
     const up = t.toUpperCase();
     const m = up.match(PLACE);
-    if (m) reads.push(Number(m[1]));
-    else if (/VICTORY/.test(up.replace(/\s+/g, '')) && !/ENEMY/.test(up)) reads.push(1);
+    if (m) places.push(Number(m[1]));
+    else if (/VICTORY/.test(up.replace(/\s+/g, '')) && !/ENEMY/.test(up)) wins.push(1);
+  }
+  // The banner flashes VICTORY before it settles on "2ND PLACE", so a read placement beats a VICTORY read.
+  let reads = places.length ? places : wins;
+  if (!reads.length) {
+    // OCR sometimes drops the digit ("GND PLACE"). The suffix still says 2nd or 3rd.
+    for (const t of texts) {
+      const up = t.toUpperCase();
+      if (/[^A-Z]?\wND\W{0,2}PLACE/.test(up)) reads = [...reads, 2];
+      else if (/[^A-Z]?\wRD\W{0,2}PLACE/.test(up)) reads = [...reads, 3];
+      // A for 4 and B for 8 are the lookalikes OCR gives. S is left alone: it could be a 5 or a 9, so that one gets read by eye.
+      else if (/(?:^|[^A-Z])ATH\W{0,2}PLACE/.test(up)) reads = [...reads, 4];
+      else if (/(?:^|[^A-Z])BTH\W{0,2}PLACE/.test(up)) reads = [...reads, 8];
+    }
   }
   if (!reads.length) return undefined;
   const counts = new Map<number, number>();
@@ -67,8 +84,19 @@ export function placementOf(texts: string[]): number | undefined {
   return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]![0];
 }
 
+/** Placement from AFTER ACTION REPORT crops ("PLACED 9TH"). Majority vote, undefined when nothing read. */
+export function placementFromAar(texts: string[]): number | undefined {
+  const counts = new Map<number, number>();
+  for (const t of texts) {
+    const m = t.toUpperCase().match(AAR_PLACE);
+    if (m) counts.set(Number(m[1]), (counts.get(Number(m[1])) ?? 0) + 1);
+  }
+  if (!counts.size) return undefined;
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]![0];
+}
+
 export function placeLabel(p: number | undefined): string {
-  if (p === undefined) return 'eliminated';
+  if (p === undefined) return 'placement not read';
   if (p === 1) return 'win';
   const suffix = p % 10 === 1 && p !== 11 ? 'st' : p % 10 === 2 && p !== 12 ? 'nd' : p % 10 === 3 && p !== 13 ? 'rd' : 'th';
   return `${p}${suffix} place`;
@@ -106,6 +134,17 @@ export function findWarzoneMatches(frames: WzFrame[], opts: WzSegmentOptions = D
   let lastLobby = -Infinity;
   let lastPlay = 0;
   let lobbyRun = 0;
+
+  // The stream can start mid match (recording started late). If the first frame is gameplay and an end screen
+  // comes before any lobby, we are inside a match from the first frame: start at once. Without this, a loadout
+  // drop (SELECT CLASS) a few minutes in is taken as the plane and the opening is cut off.
+  const f0 = frames[0];
+  const firstEnd = frames.findIndex((f) => f.state === 'end');
+  const firstLobby = frames.findIndex((f) => f.state === 'lobby');
+  if (f0 && f0.state === 'play' && firstEnd >= 0 && (firstLobby < 0 || firstEnd < firstLobby)) {
+    start = f0.t;
+    lastPlay = f0.t;
+  }
 
   const push = (end: number, label: string) => {
     if (start !== undefined && end - start >= opts.minMatchSec) {
@@ -380,26 +419,60 @@ export function killEvents(reads: OcrRead[], segments: Segment[], confirmSec = 1
   return out;
 }
 
+/** True when the banner strip is teal (our VICTORY) and not orange or red (ENEMY VICTORY). Averages the left quarter of the banner. */
+async function isTeal(src: string, t: number, workDir: string): Promise<boolean> {
+  const { run } = await import('./exec.ts');
+  const { readFile } = await import('node:fs/promises');
+  const out = `${workDir}/tone.ppm`;
+  try {
+    await run('ffmpeg', ['-v', 'error', '-y', '-ss', String(t), '-i', src, '-frames:v', '1', '-vf', 'crop=in_w*0.25:in_h*0.102:0:in_h*0.87,scale=1:1:flags=area', '-c:v', 'ppm', out]);
+    const b = await readFile(out);
+    const r = b[b.length - 3]!;
+    const bl = b[b.length - 1]!;
+    return bl >= r;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The VICTORY banner (bottom left of the match summary) is too stylised for the stacked keyframe OCR,
  * but reads fine from a plain full-resolution crop. Samples a few frames around a match end and
  * returns the label placement ("win", "2nd place") or undefined when nothing was read.
  */
-export async function readEndBanner(src: string, endT: number, workDir: string): Promise<number | undefined> {
+export async function readEndBanner(
+  src: string,
+  endT: number,
+  workDir: string,
+  win: { back: number; step: number; count: number } = { back: 20, step: 2.5, count: 14 },
+): Promise<number | undefined> {
   const { mkdir } = await import('node:fs/promises');
   const { run } = await import('./exec.ts');
   await mkdir(workDir, { recursive: true });
-  const texts: string[] = [];
-  for (let k = 0; k < 9; k++) {
-    const t = Math.max(0, endT - 20 + k * 2.5);
-    const png = `${workDir}/banner-${k}.png`;
-    try {
-      await run('ffmpeg', ['-v', 'error', '-y', '-ss', String(t), '-i', src, '-frames:v', '1', '-vf', 'crop=in_w*0.47:in_h*0.102:0:in_h*0.87', png]);
-      const r = await run('tesseract', [png, '-', '--psm', '11']);
-      texts.push(r.stdout);
-    } catch {
-      /* a missed frame is fine */
+  const banner: string[] = [];
+  const aar: string[] = [];
+  for (let k = 0; k < win.count; k++) {
+    const t = Math.max(0, endT - win.back + k * win.step);
+    const read = async (name: string, crop: string, into: string[]) => {
+      const png = `${workDir}/${name}-${k}.png`;
+      try {
+        await run('ffmpeg', ['-v', 'error', '-y', '-ss', String(t), '-i', src, '-frames:v', '1', '-vf', crop, png]);
+        const r = await run('tesseract', [png, '-', '--psm', '11']);
+        into.push(r.stdout);
+      } catch {
+        /* a missed frame is fine */
+      }
+    };
+    // MATCH SUMMARY: banner bottom left. A bare VICTORY gets a full width read (ENEMY sits bottom right) and a colour check. AFTER ACTION REPORT: PLACED nTH top left.
+    await read('banner', 'crop=in_w*0.47:in_h*0.102:0:in_h*0.87', banner);
+    // A plain VICTORY only counts for us when it is teal. The enemy squad's VICTORY is orange and OCR often drops the ENEMY next to it.
+    const last = banner[banner.length - 1];
+    if (last && /VICTORY/i.test(last) && !/ENEMY/i.test(last)) {
+      const wide: string[] = [];
+      await read('wide', 'crop=in_w:in_h*0.102:0:in_h*0.87', wide);
+      if (/ENEMY/i.test(wide[0] ?? '') || !(await isTeal(src, t, workDir))) banner[banner.length - 1] = 'ENEMY VICTORY';
     }
+    await read('aar', 'crop=in_w*0.4:in_h*0.14:0:in_h*0.17', aar);
   }
-  return placementOf(texts);
+  return placementOf(banner) ?? placementFromAar(aar);
 }

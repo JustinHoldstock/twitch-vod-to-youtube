@@ -38,6 +38,8 @@ Without agents, do the same steps yourself. The agent files say exactly what to 
 
 ## Things learned the hard way
 
+- A segment labelled `placement not read` has no verified result. Never write a place or "win" in copy for it. Pull a frame near the end (`ffmpeg -ss <end-10> -i source.mp4 -frames:v 1 -vf scale=960:-1 f.jpg`, then stage and look at it) and read the screen. The AFTER ACTION REPORT font makes OCR read 9TH as STH. An orange VICTORY with ENEMY OPERATORS means another squad won and the player's place is not on that screen.
+- The stream can start mid match. Segment starts at 0:00 when gameplay comes before the first lobby and an end screen follows.
 - Studio prefills the title with the file name. `scripts/studio/helpers.js` selects all before typing and re-reads every field before saving.
 - New YouTube channels cannot upload videos over 15 minutes until the channel is phone verified.
 - Leaving the Studio page that holds uploads kills them. Do edits and publishing in another tab.
