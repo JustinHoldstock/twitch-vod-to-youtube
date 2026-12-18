@@ -20,6 +20,10 @@ export interface Highlight {
   score: number;
   reasons: string[];
   segmentIndex?: number;
+  /** Warzone: kills the clip can contain (dated counter steps, eliminations, squad wipes). 0 means the moment has no kill. */
+  killEvidence?: number;
+  /** Warzone: the stretch where the kills happen, inside start-end. Candidate frames are sampled here. */
+  focus?: [number, number];
   /** Set when Claude reviews candidates. Render uses only flagged highlights when any are flagged. */
   use?: ('short' | 'reel')[];
 }

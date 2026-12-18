@@ -224,6 +224,23 @@ export interface WzEvent {
   kind: WzEventKind;
   detail?: string;
   weight: number;
+  /** Kill counter events only. The last read at the old count: the kill happened somewhere between `from` and `t`. */
+  from?: number;
+  /** Kill counter events only. True when the count went up by one and the old count was read within EXACT_GAP_SEC, so `t` is close to the kill. */
+  exact?: boolean;
+}
+
+/** A counter step is dated well enough to clip when the old count was read this recently. */
+export const EXACT_GAP_SEC = 6;
+/** A kill read late can still be clipped if the window can reach back this far. Older than that and the clip would miss it. */
+export const LATE_KILL_MAX_SEC = 12;
+/** Kills that happened before this many seconds into a match are not counted when the first reads already show a count (stream joined mid match). */
+const BASELINE_SEC = 30;
+
+/** A moment only counts as a kill if it holds one of these. Downs alone are not kills. */
+export function isKillEvidence(e: WzEvent): boolean {
+  if (e.kind === 'kill') return e.exact === true || (e.from !== undefined && e.t - e.from <= LATE_KILL_MAX_SEC);
+  return e.kind === 'elimination' || e.kind === 'squad-wipe' || e.kind === 'vehicle';
 }
 
 const EVENT_WEIGHT: Record<WzEventKind, number> = { kill: 3, down: 2, elimination: 1, 'squad-wipe': 6, headshot: 1, vehicle: 5 };
@@ -292,6 +309,8 @@ export interface WzHighlightOptions {
   runUpSec: number;
   /** Placements at or better than this get a run-up candidate. */
   runUpMaxPlace: number;
+  /** A kill the counter showed late is dated no further back than this. */
+  maxLateSec: number;
 }
 
 export const DEFAULT_WZ_HIGHLIGHT_OPTIONS: WzHighlightOptions = {
@@ -301,6 +320,7 @@ export const DEFAULT_WZ_HIGHLIGHT_OPTIONS: WzHighlightOptions = {
   maxSec: 60,
   runUpSec: 55,
   runUpMaxPlace: 2,
+  maxLateSec: 12,
 };
 
 export interface AudioScorer {
@@ -351,9 +371,16 @@ export function warzoneHighlights(
     let group: WzEvent[] = [];
     const flush = () => {
       if (!group.length) return;
-      const end = Math.min(seg.end, group[group.length - 1]!.t + opts.tailSec);
-      const start = Math.max(seg.start, group[0]!.t - opts.leadSec, end - opts.maxSec);
+      const g = group;
       group = [];
+      // Downs alone are not a kill. A moment needs a kill the clip can actually contain.
+      if (!g.some(isKillEvidence)) return;
+      // Where the action is: a counter step is dated by the last read at the old count, but never reach back more than LATE_KILL_MAX_SEC.
+      const lo = (e: WzEvent) => (e.kind === 'kill' && !e.exact ? Math.max(e.from ?? e.t, e.t - opts.maxLateSec) : e.t - 2);
+      const focusStart = Math.max(seg.start, Math.min(...g.map(lo)));
+      const focusEnd = Math.min(seg.end, g[g.length - 1]!.t + opts.tailSec);
+      const end = focusEnd;
+      const start = Math.max(seg.start, focusStart - opts.leadSec, end - opts.maxSec);
       // Moments inside the run-up window are already covered by it.
       if (runUp && start < runUp.end && end > runUp.start && end - Math.max(start, runUp.start) > (end - start) / 2) return;
       const inside = events.filter((e) => e.t >= start && e.t <= end);
@@ -361,18 +388,24 @@ export function warzoneHighlights(
       const reasons: string[] = [];
       for (const e of inside) {
         const explosive = (e.kind === 'kill' || e.kind === 'vehicle') && audio.spike(e.t - 4, e.t + 1);
-        evScore += e.weight + (explosive ? 2 : 0);
-        reasons.push(describe(e, explosive));
+        // A kill read late (counter was hidden) is only worth a little: it may have happened before the clip starts.
+        const w = e.kind === 'kill' && !isKillEvidence(e) ? 0.5 : e.weight;
+        evScore += w + (explosive ? 2 : 0);
+        reasons.push(describe(e, explosive) + (e.kind === 'kill' && e.from !== undefined && !e.exact ? ` (read late, since ${Math.round(e.from)})` : ''));
       }
-      const kills = inside.filter((e) => e.kind === 'kill').length;
-      if (kills >= 2) evScore += 2 * (kills - 1);
+      // The streak bonus counts only kills dated well. A counter that jumps by 3 at one read is three kills at unknown times.
+      const exactKills = inside.filter((e) => e.kind === 'kill' && e.exact).length;
+      if (exactKills >= 2) evScore += 2 * (exactKills - 1);
+      const evidence = inside.filter(isKillEvidence).length;
       const loud = audio.loudness(start, end);
       out.push({
         start,
         end,
         score: Math.round((evScore + loud) * 100) / 100,
-        reasons: [...(kills >= 2 ? [`${kills} kills`] : []), ...reasons, `audio +${loud.toFixed(2)}`],
+        reasons: [...(exactKills >= 2 ? [`${exactKills} kills`] : []), ...reasons, `audio +${loud.toFixed(2)}`],
         segmentIndex: seg.index,
+        killEvidence: evidence,
+        focus: [Math.round(focusStart), Math.round(focusEnd)],
       });
     };
     for (const e of inSeg) {
@@ -403,6 +436,14 @@ export function killEvents(reads: OcrRead[], segments: Segment[], confirmSec = 1
       .map((r) => ({ t: r.t, v: /^\d{1,2}$/.test(r.text.replace(/\s/g, '')) ? Number(r.text.replace(/\s/g, '')) : NaN }))
       .filter((r) => !Number.isNaN(r.v));
     let cur = 0;
+    // The stream can join a match in progress. A count already showing in the first seconds is the starting point, not kills.
+    const lead = inSeg.filter((r) => r.t - seg.start <= BASELINE_SEC);
+    if (lead.length && lead[0]!.v > 0) {
+      const counts = new Map<number, number>();
+      for (const r of lead) if (r.v > 0) counts.set(r.v, (counts.get(r.v) ?? 0) + 1);
+      const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+      if (best && best[1] > confirmReads - 1) cur = best[0];
+    }
     for (let i = 0; i < inSeg.length; i++) {
       const r = inSeg[i]!;
       // Tesseract drops the thin 1 of a two-digit count, so "2" after 9 kills may be 12.
@@ -412,7 +453,17 @@ export function killEvents(reads: OcrRead[], segments: Segment[], confirmSec = 1
       const same = (v: number) => v === c || (c >= 10 && v === c - 10);
       const seen = inSeg.slice(i + 1).filter((o) => o.t - r.t <= confirmSec && same(o.v)).length;
       if (seen < confirmReads) continue;
-      for (let k = cur + 1; k <= c; k++) out.push({ t: r.t, kind: 'kill', detail: `#${k}`, weight: EVENT_WEIGHT.kill });
+      // The kill happened after the last read at the old count and before this one.
+      let from = seg.start;
+      for (let j = i - 1; j >= 0; j--) {
+        const v = inSeg[j]!.v;
+        if (v === cur || (cur >= 10 && v === cur - 10)) {
+          from = inSeg[j]!.t;
+          break;
+        }
+      }
+      const exact = c - cur === 1 && r.t - from <= EXACT_GAP_SEC;
+      for (let k = cur + 1; k <= c; k++) out.push({ t: r.t, kind: 'kill', detail: `#${k}`, weight: EVENT_WEIGHT.kill, from, exact });
       cur = c;
     }
   }

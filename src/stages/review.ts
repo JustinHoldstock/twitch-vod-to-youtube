@@ -8,7 +8,7 @@ import type { Highlight, OutputItem, PipelineConfig, SessionManifest } from '../
  * Helpers for the judgment steps, so a session spends its time looking and deciding
  * instead of hand-building ffmpeg commands.
  *
- *   candidates  contact sheet of the top highlight candidates, one row per candidate
+ *   candidates  one contact sheet per match of the top highlight candidates, one row per candidate
  *   pick        flag chosen candidates as Shorts (optionally with a new window)
  *   copy        draft titles and descriptions into the manifest for the creator to edit
  *   uploadFolder  folder of clearly named links plus upload.json for the Studio helper
@@ -17,39 +17,97 @@ import type { Highlight, OutputItem, PipelineConfig, SessionManifest } from '../
 const FRAMES_PER_ROW = 8;
 const TWITCH = 'twitch.tv/';
 
-/** The top candidates inside each match, match by match, so every match gets its own Shorts picked from it. */
+/** The top candidates inside each match, match by match. Only moments with a kill the clip can hold are candidates (Warzone). */
 function candidateList(m: SessionManifest, perMatch: number): { idx: number; h: Highlight }[] {
   const all = m.highlights.map((h, idx) => ({ idx, h }));
-  return m.segments.flatMap((seg) => all.filter((c) => c.h.segmentIndex === seg.index).slice(0, perMatch));
+  return m.segments.flatMap((seg) =>
+    all.filter((c) => c.h.segmentIndex === seg.index && (c.h.killEvidence === undefined || c.h.killEvidence > 0)).slice(0, perMatch),
+  );
 }
 
-export async function candidates(config: PipelineConfig, m: SessionManifest, perMatch = 5): Promise<void> {
+/** Where to sample frames: tight around the kills when they are dated, so the kill is on the sheet. Else the whole window. */
+function frameSpan(h: Highlight): [number, number] {
+  if (h.focus) {
+    const a = Math.max(h.start, h.focus[0] - 3);
+    const b = Math.min(h.end, h.focus[1] + 3);
+    if (b - a >= 6 && b - a <= 30) return [a, b];
+  }
+  return [h.start, h.end];
+}
+
+/**
+ * One sheet per match (samples/candidates-m<N>.jpg), one row of 8 frames per candidate in table order.
+ * Frames sit around the kills, so the sheet shows whether the kill is on screen.
+ */
+export async function candidates(config: PipelineConfig, m: SessionManifest, perMatch = 6): Promise<void> {
   if (!m.sourceFile) throw new Error('candidates: no source file');
   if (m.stages.score.status !== 'done') throw new Error('candidates: run score first');
-  const dir = path.join(sessionDir(config.dataDir, m.vodId), 'samples', 'candidates');
+  const base = path.join(sessionDir(config.dataDir, m.vodId), 'samples');
+  const dir = path.join(base, 'candidates');
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true });
+  for (const name of await readdir(base)) if (/^candidates(-m\d+)?\.jpg$/.test(name)) await rm(path.join(base, name));
   const list = candidateList(m, perMatch);
-  const rows: string[] = [];
+  const sheets = new Map<number, string[]>();
   for (const [r, { h }] of list.entries()) {
+    const [a, b] = frameSpan(h);
     for (let k = 0; k < FRAMES_PER_ROW; k++) {
-      const t = h.start + ((h.end - h.start) * k) / (FRAMES_PER_ROW - 1);
+      const t = a + ((b - a) * k) / (FRAMES_PER_ROW - 1);
       await run('ffmpeg', ['-v', 'error', '-y', '-ss', t.toFixed(2), '-i', m.sourceFile, '-frames:v', '1', '-vf', 'scale=320:-1', path.join(dir, `r${r}_${k}.jpg`)]);
     }
     const row = path.join(dir, `row${r}.jpg`);
     await run('ffmpeg', ['-v', 'error', '-y', '-i', path.join(dir, `r${r}_%d.jpg`), '-vf', `tile=${FRAMES_PER_ROW}x1`, row]);
+    const seg = h.segmentIndex ?? 0;
+    sheets.set(seg, [...(sheets.get(seg) ?? []), row]);
+  }
+  for (const [seg, rows] of sheets) {
+    const sheet = path.join(base, `candidates-m${seg + 1}.jpg`);
+    await run('ffmpeg', ['-v', 'error', '-y', ...rows.flatMap((f) => ['-i', f]), '-filter_complex', rows.length > 1 ? `vstack=${rows.length}` : 'null', sheet]);
+    console.log(`match ${seg + 1} sheet: ${sheet}`);
+  }
+  for (const name of await readdir(dir)) if (name.startsWith('r') && !name.startsWith('row')) await rm(path.join(dir, name));
+  if (!list.length) console.log('no candidate holds a kill the clip can contain');
+  console.log('row  idx  match  start-end   frames      score  kill  reasons');
+  for (const [r, { idx, h }] of list.entries()) {
+    const [a, b] = frameSpan(h);
+    const reasons = h.reasons.filter((x) => !x.startsWith('audio')).map((x) => x.slice(0, 48)).join('; ');
+    console.log(`${r}    ${idx}    ${(h.segmentIndex ?? 0) + 1}      ${Math.round(h.start)}-${Math.round(h.end)}  ${Math.round(a)}-${Math.round(b)}  ${h.score}  ${h.killEvidence ?? '-'}  ${reasons}`);
+  }
+  console.log('next: look at each match sheet, pick only moments where a kill is on screen, then npm run gnp -- pick <vodId> <idx>[:start-end] ...');
+}
+
+/**
+ * After render: one sheet with a row of frames per rendered Short (samples/shorts_check.jpg), in file order,
+ * so each Short can be checked for a kill on screen before it is uploaded.
+ */
+export async function checkShorts(config: PipelineConfig, m: SessionManifest): Promise<void> {
+  const shorts = m.outputs.filter((o) => o.kind === 'short');
+  if (!shorts.length) throw new Error('check: no Shorts rendered, run render first');
+  const base = path.join(sessionDir(config.dataDir, m.vodId), 'samples');
+  const dir = path.join(base, 'shortcheck');
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  const rows: string[] = [];
+  const picked = m.highlights.filter((h) => h.use?.includes('short')).sort((a, b) => a.start - b.start);
+  for (const [i, o] of shorts.entries()) {
+    const dur = o.durationSec ?? 20;
+    for (let k = 0; k < 8; k++) {
+      await run('ffmpeg', ['-v', 'error', '-y', '-ss', (((dur - 0.1) * k) / 7).toFixed(2), '-i', o.file, '-frames:v', '1', '-vf', 'scale=180:-1', path.join(dir, `s${i}_${k}.jpg`)]);
+    }
+    const row = path.join(dir, `row${i}.jpg`);
+    await run('ffmpeg', ['-v', 'error', '-y', '-i', path.join(dir, `s${i}_%d.jpg`), '-vf', 'tile=8x1', row]);
     rows.push(row);
   }
-  const sheet = path.join(sessionDir(config.dataDir, m.vodId), 'samples', 'candidates.jpg');
-  await run('ffmpeg', ['-v', 'error', '-y', ...rows.flatMap((f) => ['-i', f]), '-filter_complex', `vstack=${rows.length}`, sheet]);
-  for (const name of await readdir(dir)) if (name.startsWith('r') && !name.startsWith('row')) await rm(path.join(dir, name));
+  const sheet = path.join(base, 'shorts_check.jpg');
+  await run('ffmpeg', ['-v', 'error', '-y', ...rows.flatMap((f) => ['-i', f]), '-filter_complex', rows.length > 1 ? `vstack=${rows.length}` : 'null', sheet]);
+  for (const name of await readdir(dir)) if (name.startsWith('s')) await rm(path.join(dir, name));
   console.log(`sheet: ${sheet}`);
-  console.log('row  idx  match  start-end   score  reasons');
-  for (const [r, { idx, h }] of list.entries()) {
-    const reasons = h.reasons.filter((x) => !x.startsWith('audio')).map((x) => x.slice(0, 40)).join('; ');
-    console.log(`${r}    ${idx}    ${(h.segmentIndex ?? 0) + 1}      ${Math.round(h.start)}-${Math.round(h.end)}  ${h.score}  ${reasons}`);
+  console.log('row  file  seconds  source window  reasons');
+  for (const [i, o] of shorts.entries()) {
+    const h = picked[i];
+    console.log(`${i}    ${path.basename(o.file)}    ${(o.durationSec ?? 0).toFixed(0)}    ${h ? `${Math.round(h.start)}-${Math.round(h.end)}` : '-'}    ${h ? h.reasons.filter((x) => !x.startsWith('audio')).join('; ').slice(0, 80) : ''}`);
   }
-  console.log('next: look at the sheet, then npm run gnp -- pick <vodId> <idx>[:start-end] ...');
+  console.log('next: every row must show a kill on screen. If not, re-pick that moment (pick <vodId> ...) or drop it, then render again.');
 }
 
 /**
@@ -79,6 +137,7 @@ export async function sheet(config: PipelineConfig, m: SessionManifest, args: st
     console.log(`row ${r}: ${times.slice(r * cols, (r + 1) * cols).map((t) => Math.round(t)).join(' ')}`);
   }
 }
+
 
 /** `picks` are highlight indexes, each optionally with a new window: "3" or "3:1455-1511". */
 export async function pick(config: PipelineConfig, m: SessionManifest, picks: string[]): Promise<void> {

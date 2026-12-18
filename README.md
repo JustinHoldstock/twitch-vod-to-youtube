@@ -3,7 +3,7 @@
 Turns Twitch stream VODs into YouTube content:
 
 1. Matches or rounds cut into their own videos
-2. Shorts (9:16, 60 seconds or less), a few per match
+2. Shorts (9:16, 60 seconds or less), 1 to 5 per match, only where the payoff is on screen
 3. An optional highlight reel (built, off by default)
 
 New here? Read `START-HERE.md`.

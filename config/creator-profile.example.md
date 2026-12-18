@@ -21,7 +21,7 @@ Leave a line empty if it does not apply. Do not guess a value; ask.
 
 ## What to publish
 - Cut each match, round or session into its own video (yes or no):
-- Shorts per match:
+- Most Shorts per match (1 to 5, only moments with a clear payoff on screen, fewer is fine):
 - Highlight reel length in seconds (0 means off):
 - Upload the full night as one video (yes or no):
 - Audience setting: Not made for kids (fixed in scripts/studio/helpers.js, changing it needs a code edit)

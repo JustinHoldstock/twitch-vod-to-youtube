@@ -8,14 +8,15 @@ import { segment } from './stages/segment.ts';
 import { score } from './stages/score.ts';
 import { render } from './stages/render.ts';
 import { clean } from './stages/clean.ts';
-import { candidates, copy, mark, pick, sheet, uploadFolder } from './stages/review.ts';
+import { candidates, checkShorts, copy, mark, pick, sheet, uploadFolder } from './stages/review.ts';
 
 const USAGE = `usage: npm run gnp -- <command> [vodId] [args]
   status                 every session, its stage states and the next step
   discover               list new Twitch VODs and create manifests
   run <vodId>            fetch, segment and score in order until the time budget runs out; call again until it says to review
   fetch|segment|score|render <vodId>   one stage
-  candidates <vodId>     contact sheet of the top highlight candidates for review
+  candidates <vodId>     one contact sheet per match of the top candidates (each holds a kill), frames sit around the kill
+  check <vodId>          after render: one sheet with a row of frames per Short, to confirm a kill is on screen
   pick <vodId> <idx>[:start-end] ...   flag highlights as Shorts
   copy <vodId>           draft titles and descriptions into the manifest (built-in games only)
   sheet <vodId> <startSec> <endSec> [count]   contact sheet of evenly spaced frames, for finding match boundaries by eye
@@ -95,6 +96,8 @@ async function main(): Promise<void> {
     }
     case 'candidates':
       return candidates(config, m);
+    case 'check':
+      return checkShorts(config, m);
     case 'pick':
       return pick(config, m, args);
     case 'copy':
