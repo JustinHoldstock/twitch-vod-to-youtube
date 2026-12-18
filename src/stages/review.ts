@@ -17,25 +17,19 @@ import type { Highlight, OutputItem, PipelineConfig, SessionManifest } from '../
 const FRAMES_PER_ROW = 8;
 const TWITCH = 'twitch.tv/';
 
-/** Top candidates by score, plus the best one from any match that would otherwise be missing. */
-function candidateList(m: SessionManifest, count: number): { idx: number; h: Highlight }[] {
+/** The top candidates inside each match, match by match, so every match gets its own Shorts picked from it. */
+function candidateList(m: SessionManifest, perMatch: number): { idx: number; h: Highlight }[] {
   const all = m.highlights.map((h, idx) => ({ idx, h }));
-  const top = all.slice(0, count);
-  for (const seg of m.segments) {
-    if (top.some((c) => c.h.segmentIndex === seg.index)) continue;
-    const best = all.find((c) => c.h.segmentIndex === seg.index);
-    if (best) top.push(best);
-  }
-  return top;
+  return m.segments.flatMap((seg) => all.filter((c) => c.h.segmentIndex === seg.index).slice(0, perMatch));
 }
 
-export async function candidates(config: PipelineConfig, m: SessionManifest, count = 8): Promise<void> {
+export async function candidates(config: PipelineConfig, m: SessionManifest, perMatch = 5): Promise<void> {
   if (!m.sourceFile) throw new Error('candidates: no source file');
   if (m.stages.score.status !== 'done') throw new Error('candidates: run score first');
   const dir = path.join(sessionDir(config.dataDir, m.vodId), 'samples', 'candidates');
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true });
-  const list = candidateList(m, count);
+  const list = candidateList(m, perMatch);
   const rows: string[] = [];
   for (const [r, { h }] of list.entries()) {
     for (let k = 0; k < FRAMES_PER_ROW; k++) {
@@ -222,9 +216,16 @@ export async function uploadFolder(config: PipelineConfig, m: SessionManifest): 
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true });
   const items: { id: string; file: string; title?: string; description?: string }[] = [];
+  const flagged = m.highlights.filter((h) => h.use?.includes('short')).sort((a, b) => a.start - b.start);
+  const perMatchCount = new Map<number, number>();
   const named = (o: OutputItem, i: number) => {
     const base = safeName((o.title ?? o.id).split('|')[0] ?? o.id);
-    return o.kind === 'short' ? `Short ${i + 1} ${base}.mp4` : `${i + 1} ${base}.mp4`;
+    if (o.kind !== 'short') return `${i + 1} ${base}.mp4`;
+    // Shorts are named by match, e.g. "Match 2 Short 1 ...", since each match gets its own.
+    const match = (flagged[Number(o.id.split('-').pop())]?.segmentIndex ?? 0) + 1;
+    const n = (perMatchCount.get(match) ?? 0) + 1;
+    perMatchCount.set(match, n);
+    return `Match ${match} Short ${n} ${base}.mp4`;
   };
   for (const kind of ['match', 'short'] as const) {
     const outs = m.outputs.filter((o) => o.kind === kind && o.review !== 'rejected');

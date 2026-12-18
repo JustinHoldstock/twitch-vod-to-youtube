@@ -35,7 +35,7 @@ Work through `config/creator-profile.md` section by section. Ask a section at a 
 - Never invent a value. An empty line stays empty if the creator says it does not apply.
 - Identity: Twitch channel (also goes in `config/pipeline.json` as `twitchChannel`), YouTube channel name exactly as Studio shows it, which handle may appear in public copy.
 - Stream setup: what is in the footage. If the creator speaks or has people on voice, record exactly who may be heard. Anyone else heard in a VOD stops the run (CLAUDE.md).
-- What to publish: matches or rounds as their own videos, Shorts per night (`shorts.count`), reel length (`highlights.targetSeconds`, 0 is off), full night upload yes or no.
+- What to publish: matches or rounds as their own videos, Shorts per match (`shorts.perMatch`), reel length (`highlights.targetSeconds`, 0 is off), full night upload yes or no.
 - Games: for each game, the words in their Twitch title that identify it. Add each to `games` in `config/pipeline.json` as `"<id>": { "titleMatch": [...] }`. Gears E-Day (`gears-e-day`) and Warzone (`warzone`) have built-in detectors. Any other game uses the generic detector; say so and point at `docs/add-your-game.md`. Remove the built-in game entries they do not play.
 - Voice: ask for two or three real titles and descriptions they like or have used, and any words or punctuation they never want. Write the title and description formats from those, in their words. Read your draft formats back and get a yes.
 - Highlight taste: per game, what makes a good Short and what to skip.

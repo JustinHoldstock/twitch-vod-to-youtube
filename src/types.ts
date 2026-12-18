@@ -59,7 +59,7 @@ export interface PipelineConfig {
   twitchChannel: string;
   dataDir: string;
   games: Record<string, { titleMatch: string[] }>;
-  shorts: { count: number; maxSeconds: number; width: number; height: number };
+  shorts: { perMatch: number; maxSeconds: number; width: number; height: number };
   /** Highlight reel length. 0 turns the reel off. */
   highlights: { targetSeconds: number };
 }

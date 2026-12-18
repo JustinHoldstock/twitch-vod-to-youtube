@@ -16,6 +16,7 @@ Rules that always apply:
 - Follow the profile's punctuation rules exactly (for example no em dashes or en dashes if it says so).
 - OCR garbles letters. Fix obvious misreads. If unsure what on screen text says, leave it out and use something you can see.
 - Shorts get the Shorts hashtag the profile asks for. Matches do not.
+- Shorts come several per match, so Shorts from the same match need different hooks. Do not repeat a title within a match or across the night.
 - Link lines from the profile go at the end of every description.
 
 Report back the final title and description for every output, ready to paste into chat for the creator. They edit final copy themselves.

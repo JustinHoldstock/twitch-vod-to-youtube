@@ -72,7 +72,9 @@ export async function render(config: PipelineConfig, m: SessionManifest): Promis
 
     const shortCandidates = flagged
       ? m.highlights.filter((h) => h.use?.includes('short')).sort((a, b) => a.start - b.start)
-      : [...m.highlights].sort((a, b) => b.score - a.score).slice(0, config.shorts.count);
+      : m.segments
+          .flatMap((seg) => m.highlights.filter((h) => h.segmentIndex === seg.index).sort((a, b) => b.score - a.score).slice(0, config.shorts.perMatch))
+          .sort((a, b) => a.start - b.start);
     for (const [i, h] of shortCandidates.entries()) {
       const end = Math.min(h.end, h.start + config.shorts.maxSeconds);
       const file = path.join(out, 'shorts', `${pad(i)}.mp4`);
