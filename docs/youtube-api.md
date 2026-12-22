@@ -52,7 +52,7 @@ Do this signed in as the channel's Google account. Claude can click through it i
 
    `channelTitle` must match the channel name exactly. Every API write checks it first and stops if the token belongs to a different channel.
 
-8. **Authorize.** `npm run gnp -- yt-auth`. It prints a code. Open google.com/device signed in as the channel account, enter the code, pick the account, click Continue past "Google hasn't verified this app" (that is your own app), and allow access. The command waits for approval; if it times out first, run it again. It ends by printing the channel name it authorized.
+8. **Authorize.** `npm run gnp -- yt-auth`. It prints a code. Open google.com/device signed in as the channel account, enter the code, pick the account, get past "Google hasn't verified this app" (that is your own app: Continue while in Testing, or Advanced and then "Go to ... (unsafe)" once published), and allow access. The command waits for approval; if it times out first, run it again. It ends by printing the channel name it authorized.
 9. **Check.** `npm run gnp -- yt-channel` should print your channel and "matches youtube.channelTitle".
 
 Why the TV client type: the device flow needs no web server and no browser redirect. The browser pane cannot open a `127.0.0.1` redirect, and the Linux VM cannot receive one from the host's browser, so the usual desktop loopback flow does not work here.
@@ -61,7 +61,7 @@ Why the TV client type: the device flow needs no web server and no browser redir
 
 While the consent screen's publishing status is **Testing**, Google expires refresh tokens after 7 days. `yt-auth` then fails with `invalid_grant` and you have to authorize again.
 
-To stop that, publish the app: Google Auth Platform, Audience, Publish app. Google first wants the Branding page complete (home page and privacy policy links). This repo's `PRIVACY.md` can serve as the privacy policy link if your fork is public. Publishing does not mean verification: the app stays unverified, you keep clicking past the warning, and it works for your own account.
+To stop that, publish the app: Google Auth Platform, Audience, Publish app. Google first wants the Branding page complete (home page and privacy policy links). This repo's `PRIVACY.md` can serve as the privacy policy link if your fork is public. Publishing does not mean verification: the app stays unverified, you keep clicking past the warning, and it works for your own account. The console warns that sensitive scopes need verification; for a personal tool under the 100 user cap you can still publish and use it unverified.
 
 A token issued during Testing keeps its 7 day life. Run `yt-auth --new` once after publishing.
 
