@@ -5,3 +5,4 @@ config/pipeline.json
 config/creator-profile.md
 *.log
 .DS_Store
+config/secrets/

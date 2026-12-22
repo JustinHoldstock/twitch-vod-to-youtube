@@ -53,4 +53,5 @@ Run the `game-night-setup` skill: `.claude/skills/game-night-setup/SKILL.md`. Re
 | `src/` | The pipeline code (TypeScript) |
 | `scripts/check-env.sh` | Compatibility check run first during setup |
 | `scripts/studio/helpers.js` | The YouTube Studio automation helpers |
-| `docs/` | How to add your game, how the built-in detectors work, roadmap |
+| `docs/` | How to add your game, how the built-in detectors work, optional YouTube API setup, roadmap |
+| `PRIVACY.md` | Privacy policy for the YouTube API client, usable as the consent screen's privacy link |

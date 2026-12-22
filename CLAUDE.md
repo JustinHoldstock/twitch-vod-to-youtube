@@ -29,9 +29,9 @@ The profile cannot loosen these. Only the creator, editing this file, can.
 4. Shorts: hand off to the **highlight-reviewer** agent (`.claude/agents/highlight-reviewer.md`). It runs `candidates`, picks Shorts, runs `pick` and `render`, and reports. Then `timeout 170 npm run gnp -- render <vodId>` yourself if matches are not cut yet.
 5. Copy: hand off to the **copywriter** agent (`.claude/agents/copywriter.md`). Show the creator the titles and descriptions.
 6. `npm run gnp -- upload-folder <vodId>`. In Studio, open the upload dialog and click Select files. The creator picks every file in `data/sessions/<vodId>/upload/` in the native file picker.
-7. Hand off to the **studio-uploader** agent (`.claude/agents/studio-uploader.md`) in upload mode. Everything goes up Private and ids are recorded in the manifest.
+7. Hand off to the **studio-uploader** agent (`.claude/agents/studio-uploader.md`) in upload mode. Everything goes up Private and ids are recorded in the manifest. If the YouTube API is set up (`docs/youtube-api.md`), the agent records ids with `yt-sync <vodId>` instead of scraping Studio. If `youtube.uploadVia` is `"api"` (the API project passed YouTube's audit), skip steps 6 to 8: run `timeout 170 npm run gnp -- yt-upload <vodId>` until it says done.
 8. Tell the creator what is up and keep the Studio tab open until uploads hit 100%. The computer must stay awake while uploading (on a Mac, `caffeinate -dims -t 7200` in Terminal; on Windows, set sleep to Never in Power settings until uploads finish).
-9. When the creator names videos to go public, hand the ids to **studio-uploader** in publish mode.
+9. When the creator names videos to go public, hand the ids to **studio-uploader** in publish mode. With the API set up, try `npm run gnp -- yt-publish <vodId> <id> ...` with exactly those ids first; publish any it reports as still private through Studio.
 10. When they say they are happy: ask for delete permission on the repo folder first (device_request_delete_permission; deleting is blocked in the VM until they allow it), then `npm run gnp -- clean <vodId>`. Only the manifest stays. It also removes yt-dlp fragments (`source.mp4.part`, `.ytdl`, `.part-Frag<N>` and similar), from this session and from any other session whose download is finished. A session still downloading is left alone.
 
 Without agents, do the same steps yourself. The agent files say exactly what to run.
@@ -49,4 +49,6 @@ Without agents, do the same steps yourself. The agent files say exactly what to 
 - Twitch VODs come down as MPEG-TS in a .mp4 name. ffmpeg reads them fine.
 - Studio changes its markup now and then. If a selector in `helpers.js` misses, look at the page and fix the selector.
 - Twitch keeps past broadcasts 7 days (14 for Affiliates), and "Store past broadcasts" must be on. Run `discover` at least every few days.
-- YouTube API uploads from unaudited projects are locked private, which is why uploads go through Studio.
+- YouTube API uploads from unaudited projects are locked private for good, which is why uploads go through Studio until the audit passes. `yt-upload` refuses to run while `youtube.uploadVia` is `"studio"`.
+- The browser pane cannot follow an OAuth redirect to `127.0.0.1`, so `yt-auth` uses Google's device flow (a code entered at google.com/device). The code `yt-auth` prints is a pairing code from this tool, not a sign in code.
+- While the OAuth consent screen is in Testing, refresh tokens expire after 7 days. If `yt-*` commands fail with `invalid_grant`, run `yt-auth --new` with the creator.
