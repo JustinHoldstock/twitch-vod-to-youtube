@@ -21,7 +21,7 @@ const USAGE = `usage: npm run gnp -- <command> [vodId] [args]
   pick <vodId> <idx>[:start-end] ...   flag highlights as Shorts
   copy <vodId>           draft titles and descriptions into the manifest (built-in games only)
   sheet <vodId> <startSec> <endSec> [count]   contact sheet of evenly spaced frames, for finding match boundaries by eye
-  upload-folder <vodId>  readable links for the YouTube file picker, plus upload.json
+  upload-folder <vodId>  readable links for the YouTube file picker in batches of 15, plus upload.json
   mark <vodId> <outputId|matches|shorts|all> youtube=<id> review=<status>   record Studio results
   clean <vodId> [--force]  delete the session's video files once everything is public
   yt-auth [--new]        YouTube API: device code to enter at google.com/device, waits for approval; call again to keep waiting

@@ -27,7 +27,9 @@ export type WzState = 'lobby' | 'deploy' | 'end' | 'play';
 
 // Lobby screens. "MAP & MODE STATS" sits top right of the mode card; LOADOUTS and EDIT CUSTOM CLASS only show before a match.
 // In-match loadout drops show SELECT CLASS, so that one is not a lobby marker.
-const LOBBY = /MAP\s*&?\s*MODE|MODE\s*STATS|LOADOUTS|EDIT\s*CUSTOM/;
+// The rest are the loadout menus between matches. Without them a few minutes of gunsmith time counts as play and ends up in the cut.
+const LOBBY =
+  /MAP\s*&?\s*MODE|MODE\s*STATS|LOADOUTS|EDIT\s*CUSTOM|CREATE\s*A\s*CLASS|SELECT\s*(?:MUZZLE|OPTIC|BARREL|MAGAZINE|STOCK|LASER|UNDER|AMMUN|REAR|PRIMARY|SECONDARY)|WEAPON\s*UNLOCKS|PROGRESSION|BATTLE\s*PASS/;
 // The plane: "CHOOSE A LANDING ZONE", "ENTERING THE WARZONE".
 // Some modes skip the plane: the SELECT CLASS screen right after the lobby is the start (Casual BR on Hajin, Dec 7 2026).
 const DEPLOY = /LANDING\s*ZONE|ENTERING\s*THE\s*WAR|SELECT\s*CLASS/;
@@ -39,12 +41,23 @@ const END = /\d{1,2}\s*(?:ST|ND|RD|TH)\s*PLACE|ENEMY\s*VICTORY|KILLS\s*E?\/?D\s*
 // Placement on the AFTER ACTION REPORT, read from a full-resolution crop only. The stacked keyframe OCR turns 9TH into STH or 8TH.
 const AAR_PLACE = /PLACED\s*(\d{1,2})\s*(?:ST|ND|RD|TH)/;
 
+// The match summary header, "HAJIN / QUADS / 28.12.2026". Nothing else in the game shows a full date, and it reads well when the stylised result does not.
+const SUMMARY_DATE = /\b\d{1,2}[./]\d{1,2}[./]20\d{2}\b/;
+/** Screens that come after the result banner, so the result itself is further back. */
+const AFTER_RESULT = /MATCH\s*SUMMARY|TOTAL\s*DAMAGE|ACTION\s*REP|PLACED\s*\w{1,2}/;
+
 export function classifyWz(text: string): WzState {
   const up = text.toUpperCase();
-  if (END.test(up)) return 'end';
+  if (END.test(up) || SUMMARY_DATE.test(up)) return 'end';
   if (DEPLOY.test(up)) return 'deploy';
   if (LOBBY.test(up)) return 'lobby';
   return 'play';
+}
+
+/** True when an end frame is the result banner itself, not a screen that follows it. */
+function isResultFrame(text: string): boolean {
+  const up = text.toUpperCase();
+  return (PLACE.test(up) || /ENEMY\s*VICTORY/.test(up)) && !AFTER_RESULT.test(up) && !SUMMARY_DATE.test(up);
 }
 
 export interface WzFrame extends OcrRead {
@@ -82,6 +95,65 @@ export function placementOf(texts: string[]): number | undefined {
   const counts = new Map<number, number>();
   for (const r of reads) counts.set(r, (counts.get(r) ?? 0) + 1);
   return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]![0];
+}
+
+/**
+ * The result banner in the middle of the screen (2ND PLACE, VICTORY, or ENEMY over VICTORY on two lines), on its own for OCR.
+ * It is thin, wide spaced and huge, so it is thresholded and shrunk before tesseract sees it. On screen for about 6 seconds,
+ * before the killcam, the exfil scene and the match summary. Use with psm 6.
+ */
+export const RESULT_OCR_FILTER = "crop=1280:230:0:255,format=gray,lut=y='if(gt(val,190),0,255)',scale=640:115";
+/** How far before a match end the result banner can sit. */
+export const RESULT_LOOKBACK_SEC = 90;
+
+export interface MatchResult {
+  /** When the banner was first read. */
+  t: number;
+  /** Undefined when the banner said ENEMY VICTORY. */
+  place?: number;
+}
+
+/** Place from one banner read, 0 for ENEMY VICTORY, undefined when it is not the banner. */
+function bannerKey(text: string): number | undefined {
+  const s = text.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (/^V[I1]CTORY/.test(s)) return 1;
+  if (/ENEMY.{0,2}V[I1]CT/.test(s)) return 0;
+  const m = s.match(/([A-Z0-9]{0,3})(ST|ND|RD|TH)PLA/);
+  if (!m) return undefined;
+  const digits = m[1]!.match(/\d{1,2}$/)?.[0];
+  // The suffix has to fit the number. "38RD" is a stray stroke in front of 3RD.
+  for (const d of digits ? [digits, digits.slice(-1)] : []) if (placeLabel(Number(d)).toUpperCase() === `${Number(d)}${m[2]} PLACE`) return Number(d);
+  if (m[1]!.length <= 1 && m[2] === 'ND') return 2;
+  if (m[1]!.length <= 1 && m[2] === 'RD') return 3;
+  if (m[1] === 'A' && m[2] === 'TH') return 4;
+  return undefined;
+}
+
+/** Reads the banner out of centre crops around one match end. Majority of the reads wins. */
+export function resultFromBanner(reads: OcrRead[], end: number): MatchResult | undefined {
+  const found = reads
+    .filter((r) => r.t >= end - RESULT_LOOKBACK_SEC && r.t <= end + 2)
+    .map((r) => ({ t: r.t, key: bannerKey(r.text) }))
+    .filter((r): r is { t: number; key: number } => r.key !== undefined);
+  if (!found.length) return undefined;
+  const counts = new Map<number, number>();
+  for (const f of found) counts.set(f.key, (counts.get(f.key) ?? 0) + 1);
+  const key = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]![0];
+  const t = found.find((f) => f.key === key)!.t;
+  return key === 0 ? { t } : { t, place: key };
+}
+
+/** Squads left (first counter top right), same size and treatment as the kill counter. */
+export const SQUADS_OCR_FILTER = 'crop=40:24:1156:40,format=gray,scale=200:-1,negate';
+
+/**
+ * ENEMY VICTORY does not say our place. If our squad was still in it with 2 squads left right up to that banner, we came 2nd.
+ * Needs at least 3 reads of 2 in the last 20 seconds and more of them than of anything else.
+ */
+export function secondBySquadsLeft(reads: OcrRead[], bannerT: number): boolean {
+  const v = reads.filter((r) => r.t >= bannerT - 20 && r.t < bannerT).map((r) => r.text.replace(/\s/g, '')).filter((s) => /^\d{1,2}$/.test(s));
+  const twos = v.filter((s) => s === '2').length;
+  return twos >= 3 && twos > v.length / 2;
 }
 
 /** Placement from AFTER ACTION REPORT crops ("PLACED 9TH"). Majority vote, undefined when nothing read. */
@@ -146,9 +218,9 @@ export function findWarzoneMatches(frames: WzFrame[], opts: WzSegmentOptions = D
     lastPlay = f0.t;
   }
 
-  const push = (end: number, label: string) => {
+  const push = (end: number, label: string, resultAt?: number) => {
     if (start !== undefined && end - start >= opts.minMatchSec) {
-      out.push({ index: out.length, game: 'warzone', kind: 'match', start, end, label });
+      out.push({ index: out.length, game: 'warzone', kind: 'match', start, end, label, ...(resultAt !== undefined ? { resultAt } : {}) });
     }
     start = undefined;
     lobbyRun = 0;
@@ -179,6 +251,7 @@ export function findWarzoneMatches(frames: WzFrame[], opts: WzSegmentOptions = D
     }
 
     if (f.state === 'end') {
+      // A late screen (summary, action report) means the result banner was missed: segment looks back for it.
       const texts: string[] = [];
       let j = i;
       while (j < frames.length && frames[j]!.t - f.t < 30) {
@@ -186,7 +259,7 @@ export function findWarzoneMatches(frames: WzFrame[], opts: WzSegmentOptions = D
         j++;
       }
       const place = placementOf(texts);
-      push(f.t + opts.endTailSec, `Casual Battle Royale: ${placeLabel(place)}`);
+      push(f.t + opts.endTailSec, `Casual Battle Royale: ${placeLabel(place)}`, isResultFrame(f.text) ? f.t : undefined);
       // Skip the rest of the post-match screens up to the next lobby or plane.
       while (j < frames.length && frames[j]!.state !== 'lobby' && frames[j]!.state !== 'deploy') j++;
       i = j - 1;
@@ -217,7 +290,7 @@ export function placementFromLabel(label?: string): number | undefined {
 
 // ---------- Highlight events ----------
 
-export type WzEventKind = 'kill' | 'down' | 'elimination' | 'squad-wipe' | 'headshot' | 'vehicle';
+export type WzEventKind = 'kill' | 'down' | 'elimination' | 'squad-wipe' | 'headshot' | 'vehicle' | 'medal';
 
 export interface WzEvent {
   t: number;
@@ -236,14 +309,17 @@ export const EXACT_GAP_SEC = 6;
 export const LATE_KILL_MAX_SEC = 12;
 /** Kills that happened before this many seconds into a match are not counted when the first reads already show a count (stream joined mid match). */
 const BASELINE_SEC = 30;
+/** The starting count is checked against reads up to here. */
+const BASELINE_CHECK_SEC = 180;
+const BASELINE_LOWER_READS = 4;
 
 /** A moment only counts as a kill if it holds one of these. Downs alone are not kills. */
 export function isKillEvidence(e: WzEvent): boolean {
   if (e.kind === 'kill') return e.exact === true || (e.from !== undefined && e.t - e.from <= LATE_KILL_MAX_SEC);
-  return e.kind === 'elimination' || e.kind === 'squad-wipe' || e.kind === 'vehicle';
+  return e.kind === 'elimination' || e.kind === 'squad-wipe' || e.kind === 'vehicle' || e.kind === 'medal';
 }
 
-const EVENT_WEIGHT: Record<WzEventKind, number> = { kill: 3, down: 2, elimination: 1, 'squad-wipe': 6, headshot: 1, vehicle: 5 };
+const EVENT_WEIGHT: Record<WzEventKind, number> = { kill: 3, down: 2, elimination: 1, 'squad-wipe': 6, headshot: 1, vehicle: 5, medal: 2 };
 
 /**
  * The player's own popups. ENEMY DOWNED and SQUAD WIPED pop top right for the player's own downs and wipes only.
@@ -352,7 +428,8 @@ export function warzoneHighlights(
 
     if (place !== undefined && place <= opts.runUpMaxPlace) {
       // seg.end is endTailSec after the end screen first shows, so this keeps the banner.
-      const end = seg.end;
+      // When the banner time is known, end on the banner instead of the summary screen, or the clip is all exfil scene.
+      const end = seg.resultAt !== undefined ? Math.min(seg.end, seg.resultAt + 6) : seg.end;
       const start = Math.max(seg.start, end - opts.runUpSec);
       const inside = inSeg.filter((e) => e.t >= start && e.t <= end);
       const evScore = inside.reduce((s, e) => s + e.weight + (audio.spike(e.t - 4, e.t + 1) ? 2 : 0), 0);
@@ -413,8 +490,51 @@ export function warzoneHighlights(
       group.push(e);
     }
     flush();
+    addStreaks(out, inSeg, seg, runUp, audio, opts);
   }
   return out.sort((a, b) => b.score - a.score);
+}
+
+/** Three or more kills that fit one Short are one moment, even with a quiet stretch in the middle that split them above. */
+const STREAK_MIN_KILLS = 3;
+const STREAK_LEAD_SEC = 10;
+
+function addStreaks(out: Highlight[], inSeg: WzEvent[], seg: Segment, runUp: Highlight | undefined, audio: AudioScorer, opts: WzHighlightOptions): void {
+  // Kills filled in at the same read have no time of their own, so a streak needs three separate ones, but counts them all.
+  const kills = inSeg.filter((e) => e.kind === 'kill' && isKillEvidence(e));
+  const separate = (r: WzEvent[]) => new Set(r.map((e) => e.t)).size;
+  const maxSpan = opts.maxSec - STREAK_LEAD_SEC - opts.tailSec;
+  const runs: WzEvent[][] = [];
+  for (let i = 0; i < kills.length; i++) {
+    const run = kills.slice(i).filter((e) => e.t - kills[i]!.t <= maxSpan);
+    if (separate(run) >= STREAK_MIN_KILLS || (run.length >= STREAK_MIN_KILLS && run.every((e) => e.exact))) runs.push(run);
+  }
+  const span = (r: WzEvent[]) => r[r.length - 1]!.t - r[0]!.t;
+  const taken: WzEvent[][] = [];
+  for (const r of runs.sort((a, b) => b.length - a.length || span(a) - span(b))) {
+    if (taken.some((t) => r[0]!.t <= t[t.length - 1]!.t && r[r.length - 1]!.t >= t[0]!.t)) continue;
+    taken.push(r);
+    const start = Math.max(seg.start, r[0]!.t - STREAK_LEAD_SEC);
+    const end = Math.min(seg.end, r[r.length - 1]!.t + opts.tailSec);
+    // Replace the smaller moments this one covers. The run-up to a win stays: it holds the banner.
+    for (let i = out.length - 1; i >= 0; i--) {
+      const h = out[i]!;
+      if (h === runUp || h.segmentIndex !== seg.index) continue;
+      if (Math.min(end, h.end) - Math.max(start, h.start) > (h.end - h.start) / 2) out.splice(i, 1);
+    }
+    const inside = inSeg.filter((e) => e.t >= start && e.t <= end);
+    const loud = audio.loudness(start, end);
+    const score = inside.reduce((s, e) => s + e.weight, 0) + 3 * r.length + loud;
+    out.push({
+      start,
+      end,
+      score: Math.round(score * 100) / 100,
+      reasons: [`${r.length} kills in ${Math.round(span(r))}s`, ...inside.map((e) => `${e.kind}${e.detail ? ` ${e.detail}` : ''} @${Math.round(e.t)}`), `audio +${loud.toFixed(2)}`],
+      segmentIndex: seg.index,
+      killEvidence: inside.filter(isKillEvidence).length,
+      focus: [Math.round(r[0]!.t - 2), Math.round(end)],
+    });
+  }
 }
 
 // ---------- Kill counter ----------
@@ -442,30 +562,40 @@ export function killEvents(reads: OcrRead[], segments: Segment[], confirmSec = 1
       const counts = new Map<number, number>();
       for (const r of lead) if (r.v > 0) counts.set(r.v, (counts.get(r.v) ?? 0) + 1);
       const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
-      if (best && best[1] > confirmReads - 1) cur = best[0];
+      // A count never goes down. If the next minutes keep showing a lower one, the first reads were a menu or the map.
+      const later = inSeg.filter((r) => r.t - seg.start > BASELINE_SEC && r.t - seg.start <= BASELINE_CHECK_SEC);
+      const lower = later.filter((r) => best && r.v < best[0]).length;
+      if (best && best[1] > confirmReads - 1 && lower < BASELINE_LOWER_READS) cur = best[0];
     }
-    for (let i = 0; i < inSeg.length; i++) {
-      const r = inSeg[i]!;
-      // Tesseract drops the thin 1 of a two-digit count, so "2" after 9 kills may be 12.
-      const cands = cur >= 9 && r.v < 10 ? [r.v, r.v + 10] : [r.v];
-      const c = cands.find((v) => v > cur && v <= cur + 3);
-      if (c === undefined) continue;
-      const same = (v: number) => v === c || (c >= 10 && v === c - 10);
-      const seen = inSeg.slice(i + 1).filter((o) => o.t - r.t <= confirmSec && same(o.v)).length;
-      if (seen < confirmReads) continue;
-      // The kill happened after the last read at the old count and before this one.
-      let from = seg.start;
-      for (let j = i - 1; j >= 0; j--) {
-        const v = inSeg[j]!.v;
-        if (v === cur || (cur >= 10 && v === cur - 10)) {
-          from = inSeg[j]!.t;
-          break;
-        }
+    out.push(...killSteps(inSeg, cur, seg.start, confirmSec, confirmReads));
+  }
+  return out;
+}
+
+/** Steps of the counter up from `cur`, one event per kill. `reads` start after the moment `cur` was right (`since`). */
+export function killSteps(reads: { t: number; v: number }[], cur: number, since: number, confirmSec = 14, confirmReads = 2, maxStep = 3): WzEvent[] {
+  const out: WzEvent[] = [];
+  for (let i = 0; i < reads.length; i++) {
+    const r = reads[i]!;
+    // Tesseract drops the thin 1 of a two-digit count, so "2" after 9 kills may be 12.
+    const cands = cur >= 9 && r.v < 10 ? [r.v, r.v + 10] : [r.v];
+    const c = cands.find((v) => v > cur && v <= cur + maxStep);
+    if (c === undefined) continue;
+    const same = (v: number) => v === c || (c >= 10 && v === c - 10);
+    const seen = reads.slice(i + 1).filter((o) => o.t - r.t <= confirmSec && same(o.v)).length;
+    if (seen < confirmReads) continue;
+    // The kill happened after the last read at the old count and before this one.
+    let from = since;
+    for (let j = i - 1; j >= 0; j--) {
+      const v = reads[j]!.v;
+      if (v === cur || (cur >= 10 && v === cur - 10)) {
+        from = reads[j]!.t;
+        break;
       }
-      const exact = c - cur === 1 && r.t - from <= EXACT_GAP_SEC;
-      for (let k = cur + 1; k <= c; k++) out.push({ t: r.t, kind: 'kill', detail: `#${k}`, weight: EVENT_WEIGHT.kill, from, exact });
-      cur = c;
     }
+    const exact = c - cur === 1 && r.t - from <= EXACT_GAP_SEC;
+    for (let k = cur + 1; k <= c; k++) out.push({ t: r.t, kind: 'kill', detail: `#${k}`, weight: EVENT_WEIGHT.kill, from, exact });
+    cur = c;
   }
   return out;
 }

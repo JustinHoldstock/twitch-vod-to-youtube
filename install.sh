@@ -27,6 +27,8 @@ fi
 
 npm install
 python3 -m pip install --quiet --upgrade --target vendor/py yt-dlp
+# The Warzone kill card reader needs these. Only installed when the shell does not have them.
+python3 -c 'import numpy, PIL' 2>/dev/null || python3 -m pip install --quiet --upgrade --target vendor/py numpy pillow
 [ -f config/pipeline.json ] || cp config/pipeline.example.json config/pipeline.json
 [ -f config/creator-profile.md ] || cp config/creator-profile.example.md config/creator-profile.md
 npm run --silent typecheck

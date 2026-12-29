@@ -5,15 +5,16 @@ import { probeStartTime } from '../lib/ffmpeg.ts';
 import { dedupeRibbons, parseRibbon, RIBBON_OCR_FILTER, ribbonHighlights, type Ribbon } from '../lib/gears-ribbons.ts';
 import { ocrKeyframes } from '../lib/keyframe-ocr.ts';
 import {
-  dedupeEvents, killEvents, KILLS_OCR_FILTER, KILLS_TESS_ARGS, parseEvents, WARZONE_OCR_FILTER, warzoneHighlights, type AudioScorer,
+  dedupeEvents, KILLS_OCR_FILTER, KILLS_TESS_ARGS, parseEvents, WARZONE_OCR_FILTER, warzoneHighlights, type AudioScorer,
 } from '../lib/warzone.ts';
+import { killTimeline, medalEvents, readKillCards } from '../lib/warzone-cards.ts';
 import { sessionDir, setStage, writeManifest } from '../manifest.ts';
 import type { PipelineConfig, SessionManifest } from '../types.ts';
 
 /**
  * Finds highlight moments inside matches.
  *
- * Warzone: the kill counter (top right) for kill times, the player's popups (ENEMY DOWNED, SQUAD WIPED,
+ * Warzone: the kill cards ("5TH KILL") and medals ("TRIPLE KILL") bottom center, the kill counter (top right) for kills between cards, the player's popups (ENEMY DOWNED, SQUAD WIPED,
  * ELIMINATION, HEADSHOT, vehicle kills) from the segment OCR, audio spikes next to kills for explosive kills,
  * and a run-up candidate for a win or 2nd place. See src/lib/warzone.ts.
  *
@@ -89,7 +90,13 @@ async function scoreWarzone(m: SessionManifest, dir: string, deadline: number): 
   });
   if (counter === 'partial') return 'partial';
 
-  const events = [...killEvents(counter, m.segments), ...dedupeEvents(popups.flatMap(parseEvents))].sort((a, b) => a.t - b.t);
+  const cards = await readKillCards(src, path.join(dir, 'cards'), startTime, ranges, deadline);
+  if (cards === 'partial') return 'partial';
+
+  // While spectating or in a killcam the counter shows someone else's kills.
+  const notUs = new Set(popups.filter((p) => /SPECTAT|KILLCAM|FINAL\s*KILL/i.test(p.text)).map((p) => Math.round(p.t)));
+  const own = counter.filter((r) => !notUs.has(Math.round(r.t)));
+  const events = [...killTimeline(cards, own, m.segments), ...medalEvents(cards), ...dedupeEvents(popups.flatMap(parseEvents))].sort((a, b) => a.t - b.t);
   await writeFile(path.join(dir, 'events.json'), JSON.stringify(events, null, 1));
   const track = await loudnessTrack(src, path.join(dir, 'rms.json'));
   m.highlights = keepPerMatch(warzoneHighlights(events, m.segments, audioScorer(track, ranges)));

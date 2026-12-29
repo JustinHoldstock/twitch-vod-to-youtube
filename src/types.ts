@@ -11,6 +11,8 @@ export interface Segment {
   start: number;
   end: number;
   label?: string;
+  /** Warzone: when the result banner (2ND PLACE, VICTORY) came up. The cut can run on past it to the match summary. */
+  resultAt?: number;
 }
 
 /** A moment worth keeping. Score is relative within one session. */

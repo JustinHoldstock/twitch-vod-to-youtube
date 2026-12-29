@@ -20,8 +20,8 @@ Every shell call is capped near 180 seconds. Wrap work as `timeout 170 npm run g
 2. Generic games only: the whole VOD is one segment. Look at it with `sheet`, write `segments.json` with the real match boundaries, run `segment` and `score` again (see `docs/add-your-game.md`).
 3. Shorts: spawn a subagent with the prompt "Read `.claude/agents/highlight-reviewer.md` in `$HOME/mnt/<folder-name>` and follow it for vodId <vodId>." It picks, renders and reports. Matches are cut by `render` too.
 4. Copy: spawn a subagent for `.claude/agents/copywriter.md` the same way. Show the creator the titles and descriptions and wait for their edits.
-5. `upload-folder <vodId>`. Open YouTube Studio in the built-in browser, check the channel name matches the profile, open the upload dialog and click Select files. The creator picks every file in `data/sessions/<vodId>/upload/`.
-6. Spawn a subagent for `.claude/agents/studio-uploader.md` in upload mode, giving it the vodId and the Studio tab id. Everything goes up Private and ids land in the manifest.
+5. `upload-folder <vodId>`. Open YouTube Studio in the built-in browser, check the channel name matches the profile, open the upload dialog. The creator picks every file in `data/sessions/<vodId>/upload/batch 1`. Studio takes 15 files at a time, so repeat this step and the next for each batch folder, in the same tab.
+6. Spawn a subagent for `.claude/agents/studio-uploader.md` in upload mode, giving it the vodId, the batch number and the Studio tab id. Everything goes up Private and ids land in the manifest.
 7. Keep the upload tab open until every file is at 100%, and the computer awake.
 8. Publishing: only the videos the creator names in chat, through studio-uploader in publish mode, in a tab that is not holding uploads.
 9. When they say they are happy with what was posted: `clean <vodId>`.

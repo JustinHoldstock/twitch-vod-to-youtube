@@ -6,7 +6,8 @@
   "description": "Turns Twitch stream VODs into YouTube match videos and Shorts, run by Claude.",
   "scripts": {
     "gnp": "tsx src/cli.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts"
   },
   "engines": {
     "node": ">=22"

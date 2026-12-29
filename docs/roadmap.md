@@ -5,6 +5,9 @@ Built:
 - discover, fetch (resumable), segment, score, render (resumable)
 - Gears Horde Siege and Warzone detectors; generic mode for any other game
 - Contact sheets for picking Shorts and finding boundaries (`candidates`, `sheet`)
+- Warzone kill cards and medals, result banner and squads left, so kills, streaks and placements come out without looking by hand
+- Batches that fit the limits: render stops before the shell cap, uploads go in folders of 15
+- `npm test` with real OCR reads
 - Copy drafts (built-in games) and copywriter agent
 - YouTube Studio upload as Private and publish on the creator's word, through the browser
 - Clean up of finished sessions

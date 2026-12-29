@@ -28,7 +28,7 @@ Host specific things to expect on Windows: set the PC to never sleep while uploa
 
 Open a chat with this folder connected and say: **I just finished streaming. Run the pipeline.**
 
-Claude finds the VOD, cuts matches, picks Shorts, drafts titles, and walks you through the YouTube upload. You pick the files in the native file picker, because the browser pane cannot attach large local files. Everything uploads Private. You tell Claude which videos to publish.
+Claude finds the VOD, cuts matches, picks Shorts, drafts titles, and walks you through the YouTube upload. You pick the files in the native file picker, one folder of 15 at a time, because the browser pane cannot attach large local files. Everything uploads Private. You tell Claude which videos to publish.
 
 ## Things to know
 

@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { run } from '../lib/exec.ts';
 import { sessionDir, writeManifest } from '../manifest.ts';
@@ -163,7 +163,7 @@ export async function pick(config: PipelineConfig, m: SessionManifest, picks: st
 /** Reads map and difficulty off the Mission Results screen near the end of a match. */
 async function resultsInfo(src: string, at: number): Promise<{ map?: string; difficulty?: string }> {
   const png = `/tmp/gnp-results-${process.pid}.png`;
-  await run('ffmpeg', ['-v', 'error', '-y', '-ss', String(at), '-i', src, '-frames:v', '1', '-vf', 'crop=1280:420:0:0,format=gray,negate', png]);
+  await run('ffmpeg', ['-v', 'error', '-y', '-ss', String(at), '-i', src, '-frames:v', '1', '-vf', 'scale=1280:720,crop=1280:420:0:0,format=gray,negate', png]);
   const { stdout } = await run('tesseract', [png, '-', '--psm', '6']);
   const lines = stdout.split('\n').map((l) => l.trim()).filter(Boolean);
   const i = lines.findIndex((l) => /SIEGE\s*-/.test(l));
@@ -269,12 +269,19 @@ function safeName(s: string): string {
   return s.replace(/[^A-Za-z0-9 .'_-]/g, '').replace(/\s+/g, ' ').trim();
 }
 
-/** Folder of links (or copies, where links fail) with readable names, plus <session>/upload.json ({id, file, title, description}) for scripts/studio/helpers.js. */
+/** YouTube Studio takes 15 files at a time. */
+const STUDIO_BATCH = 15;
+
+/**
+ * Links (or copies, where links fail) with readable names, in one "batch N" folder per 15 files, since that is what Studio takes
+ * in one go. Select all in one folder is one upload. Next to them <session>/upload.json has {id, batch, file, title, description}
+ * for scripts/studio/helpers.js.
+ */
 export async function uploadFolder(config: PipelineConfig, m: SessionManifest): Promise<void> {
   const dir = path.join(sessionDir(config.dataDir, m.vodId), 'upload');
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true });
-  const items: { id: string; file: string; title?: string; description?: string }[] = [];
+  const items: { id: string; batch: number; file: string; title?: string; description?: string }[] = [];
   const flagged = m.highlights.filter((h) => h.use?.includes('short')).sort((a, b) => a.start - b.start);
   const perMatchCount = new Map<number, number>();
   const named = (o: OutputItem, i: number) => {
@@ -290,19 +297,28 @@ export async function uploadFolder(config: PipelineConfig, m: SessionManifest): 
     const outs = m.outputs.filter((o) => o.kind === kind && o.review !== 'rejected');
     for (const [i, o] of outs.entries()) {
       const name = named(o, i);
+      const batch = Math.floor(items.length / STUDIO_BATCH) + 1;
+      const folder = path.join(dir, `batch ${batch}`);
+      await mkdir(folder, { recursive: true });
       try {
-        await symlink(path.relative(dir, o.file), path.join(dir, name));
+        await symlink(path.relative(folder, o.file), path.join(folder, name));
       } catch {
         // Some host folders (for example a Windows folder mounted into the shell) refuse symlinks. Copy instead.
-        await copyFile(o.file, path.join(dir, name));
+        await copyFile(o.file, path.join(folder, name));
       }
-      items.push({ id: o.id, file: name, title: o.title, description: o.description });
+      items.push({ id: o.id, batch, file: name, title: o.title, description: o.description });
     }
   }
   // Kept beside the folder, not in it, so selecting everything in the picker only grabs videos.
   await writeFile(path.join(sessionDir(config.dataDir, m.vodId), 'upload.json'), JSON.stringify(items, null, 2) + '\n');
-  console.log(`folder: ${dir}`);
-  for (const it of items) console.log(`  ${it.file}${it.title ? '' : '  (no title yet)'}`);
+  const last = items.at(-1)?.batch ?? 0;
+  for (let b = 1; b <= last; b++) {
+    const list = items.filter((it) => it.batch === b);
+    const bytes = await Promise.all(list.map((it) => stat(m.outputs.find((o) => o.id === it.id)!.file).then((s) => s.size)));
+    console.log(`batch ${b} of ${last}: ${list.length} files, ${(bytes.reduce((x, y) => x + y, 0) / 1e9).toFixed(1)} GB, folder ${path.join(dir, `batch ${b}`)}`);
+    for (const it of list) console.log(`  ${it.file}${it.title ? '' : '  (no title yet)'}`);
+  }
+  console.log('One batch per upload dialog, all in the same Studio tab. Save every file in a batch before opening the dialog for the next.');
 }
 
 /**
