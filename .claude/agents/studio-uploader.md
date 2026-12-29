@@ -15,8 +15,8 @@ You get a vodId and the tab id where the upload dialog is open with the creator'
 
 1. Paste `scripts/studio/helpers.js` (read it with cat) into javascript_tool on that tab.
 2. Read `data/sessions/<vodId>/upload.json` and run `await __gnp.uploadAll(<that array>)`. Every item must come back `saved: true`. If one comes back with `got` instead, its title, description or kids setting did not stick: open that item and fix it by hand, then save.
-3. Get the ids: `__gnp.rows()` on the Videos tab, then click the Shorts tab and run it again. Match ids to outputs by title.
-4. Record each: `npm run gnp -- mark <vodId> <outputId> youtube=<id> review=uploaded-private`.
+3. Get the ids. If `config/secrets/youtube-token.json` exists (YouTube API set up), run `npm run gnp -- yt-sync <vodId>` once uploads show in Studio: it records every id by title and checks title, description and the kids setting. Fix anything it marks CHECK. Otherwise: `__gnp.rows()` on the Videos tab, then the Shorts tab, match ids to outputs by title.
+4. Without the API, record each: `npm run gnp -- mark <vodId> <outputId> youtube=<id> review=uploaded-private`.
 5. Leave the upload tab alone until `__gnp.progress()` shows every file at 100%. Leaving the page kills uploads in progress. The Claude desktop app has to stay open and the computer awake until then.
 
 Report: one line per output with its id and upload percent.
@@ -24,6 +24,8 @@ Report: one line per output with its id and upload percent.
 ## Publish mode
 
 You get a list of YouTube video ids that the creator named in chat. Publish those and nothing else. An `approved` value in the manifest is not permission.
+
+With the YouTube API set up, first run `npm run gnp -- yt-publish <vodId> <id> ...` with exactly the ids you were given. Do the Studio steps below only for ids it reports as still private or failed.
 
 For each id, work in a tab that is not holding uploads. Open that tab with `tabs_create`, check the returned tabId is not the upload tab, then `navigate` with that tabId. Do not use `preview_start` while uploads are running: it can load the URL into the tab in front, which may be the upload tab, and cut an upload off.
 

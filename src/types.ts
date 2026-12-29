@@ -66,4 +66,11 @@ export interface PipelineConfig {
   shorts: { perMatch: number; maxSeconds: number; width: number; height: number };
   /** Highlight reel length. 0 turns the reel off. */
   highlights: { targetSeconds: number };
+  /** YouTube Data API settings. See docs/youtube-api.md. */
+  youtube?: {
+    /** Exact channel name as YouTube shows it. Every API write checks the token belongs to this channel first. */
+    channelTitle: string;
+    /** "studio" until the API project passes YouTube's compliance audit, then "api". */
+    uploadVia: 'studio' | 'api';
+  };
 }
