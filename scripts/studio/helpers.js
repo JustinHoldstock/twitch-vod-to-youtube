@@ -156,8 +156,12 @@ window.__gnp = {
   async openUploadDialog() {
     if (this.running) throw new Error('wait until state().done, or this batch loses its details');
     await this.closeInfoDialog();
-    [...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Create' && b.offsetParent)?.click();
-    (await this.waitFor(() => document.querySelector('tp-yt-paper-item[test-id="upload"]'))).click();
+    // The menu item is in the page before it can be clicked, so wait until it shows and give it a moment.
+    const item = () => [...document.querySelectorAll('tp-yt-paper-item[test-id="upload"]')].find((e) => e.offsetParent);
+    if (!item()) [...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Create' && b.offsetParent)?.click();
+    const upload = await this.waitFor(item);
+    await this.sleep(1000);
+    upload.click();
     await this.waitFor(() => [...document.querySelectorAll('#select-files-button')].find((e) => e.offsetParent));
     return 'ready for Select files';
   },
