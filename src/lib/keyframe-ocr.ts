@@ -17,7 +17,7 @@ export interface OcrJob {
   /** Container start time, since -copyts timestamps include it. */
   startTime: number;
   ranges: { start: number; end: number }[];
-  /** ffmpeg filter from one decoded frame to the image tesseract reads. */
+  /** ffmpeg filter from one 1280x720 frame to the image tesseract reads. Every frame is scaled to 1280x720 first, since the stream can be 1080p. */
   filter: string;
   psm: number;
   /** Extra tesseract arguments, e.g. a character whitelist. */
@@ -52,7 +52,7 @@ async function extractChunk(job: OcrJob, from: number, len: number): Promise<voi
   await mkdir(frameDir, { recursive: true });
   const { stderr } = await run('ffmpeg', [
     '-hide_banner', '-v', 'info', '-skip_frame', 'nokey', '-ss', String(from), '-t', String(len + 1), '-copyts', '-i', job.src,
-    '-an', '-filter_complex', `showinfo,${job.filter}`, '-vsync', '0', path.join(frameDir, '%d.png'),
+    '-an', '-filter_complex', `showinfo,scale=1280:720,${job.filter}`, '-vsync', '0', path.join(frameDir, '%d.png'),
   ]);
   const frames: ChunkIndex['frames'] = [];
   for (const line of stderr.split('\n')) {

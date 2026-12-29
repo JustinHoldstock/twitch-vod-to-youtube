@@ -5,15 +5,16 @@ import { probeStartTime } from '../lib/ffmpeg.ts';
 import { dedupeRibbons, parseRibbon, RIBBON_OCR_FILTER, ribbonHighlights, type Ribbon } from '../lib/gears-ribbons.ts';
 import { ocrKeyframes } from '../lib/keyframe-ocr.ts';
 import {
-  dedupeEvents, killEvents, KILLS_OCR_FILTER, KILLS_TESS_ARGS, parseEvents, WARZONE_OCR_FILTER, warzoneHighlights, type AudioScorer,
+  dedupeEvents, KILLS_OCR_FILTER, KILLS_TESS_ARGS, parseEvents, WARZONE_OCR_FILTER, warzoneHighlights, type AudioScorer,
 } from '../lib/warzone.ts';
+import { killTimeline, medalEvents, readKillCards } from '../lib/warzone-cards.ts';
 import { sessionDir, setStage, writeManifest } from '../manifest.ts';
 import type { PipelineConfig, SessionManifest } from '../types.ts';
 
 /**
  * Finds highlight moments inside matches.
  *
- * Warzone: the kill counter (top right) for kill times, the player's popups (ENEMY DOWNED, SQUAD WIPED,
+ * Warzone: the kill cards ("5TH KILL") and medals ("TRIPLE KILL") bottom center, the kill counter (top right) for kills between cards, the player's popups (ENEMY DOWNED, SQUAD WIPED,
  * ELIMINATION, HEADSHOT, vehicle kills) from the segment OCR, audio spikes next to kills for explosive kills,
  * and a run-up candidate for a win or 2nd place. See src/lib/warzone.ts.
  *
@@ -25,7 +26,20 @@ import type { PipelineConfig, SessionManifest } from '../types.ts';
  */
 
 const BUDGET_SEC = Number(process.env.GNP_BUDGET_SEC ?? 150);
-const KEEP = 12;
+const KEEP_PER_MATCH = 6;
+
+/** Best moments within each match, so every match has enough to pick Shorts from. Result stays best first. */
+function keepPerMatch<T extends { score: number; segmentIndex?: number }>(list: T[]): T[] {
+  const seen = new Map<number, number>();
+  return [...list]
+    .sort((a, b) => b.score - a.score)
+    .filter((h) => {
+      const k = h.segmentIndex ?? -1;
+      const n = seen.get(k) ?? 0;
+      seen.set(k, n + 1);
+      return n < KEEP_PER_MATCH;
+    });
+}
 
 /** RMS level of game audio every half second, cached to rms.json. */
 async function loudnessTrack(src: string, file: string): Promise<{ t: number; db: number }[]> {
@@ -76,10 +90,16 @@ async function scoreWarzone(m: SessionManifest, dir: string, deadline: number): 
   });
   if (counter === 'partial') return 'partial';
 
-  const events = [...killEvents(counter, m.segments), ...dedupeEvents(popups.flatMap(parseEvents))].sort((a, b) => a.t - b.t);
+  const cards = await readKillCards(src, path.join(dir, 'cards'), startTime, ranges, deadline);
+  if (cards === 'partial') return 'partial';
+
+  // While spectating or in a killcam the counter shows someone else's kills.
+  const notUs = new Set(popups.filter((p) => /SPECTAT|KILLCAM|FINAL\s*KILL/i.test(p.text)).map((p) => Math.round(p.t)));
+  const own = counter.filter((r) => !notUs.has(Math.round(r.t)));
+  const events = [...killTimeline(cards, own, m.segments), ...medalEvents(cards), ...dedupeEvents(popups.flatMap(parseEvents))].sort((a, b) => a.t - b.t);
   await writeFile(path.join(dir, 'events.json'), JSON.stringify(events, null, 1));
   const track = await loudnessTrack(src, path.join(dir, 'rms.json'));
-  m.highlights = warzoneHighlights(events, m.segments, audioScorer(track, ranges)).slice(0, KEEP);
+  m.highlights = keepPerMatch(warzoneHighlights(events, m.segments, audioScorer(track, ranges)));
 }
 
 /** How far a window's average level sits above the matches' median, in standard deviations, floored at 0. */
@@ -110,7 +130,7 @@ async function scoreGeneric(config: PipelineConfig, m: SessionManifest, dir: str
   windows.sort((a, b) => b.score - a.score);
   const kept: typeof windows = [];
   for (const w of windows) {
-    if (kept.length >= KEEP) break;
+    if (kept.filter((k) => k.segmentIndex === w.segmentIndex).length >= KEEP_PER_MATCH) continue;
     if (kept.some((k) => Math.abs(k.start - w.start) < len)) continue;
     kept.push(w);
   }
@@ -157,7 +177,7 @@ export async function score(config: PipelineConfig, m: SessionManifest): Promise
     const ribbons = dedupeRibbons(reads.map(parseRibbon).filter((r): r is Ribbon => !!r));
     await writeFile(path.join(dir, 'ribbons.json'), JSON.stringify(ribbons, null, 1));
     const track = await loudnessTrack(m.sourceFile, path.join(dir, 'rms.json'));
-    m.highlights = ribbonHighlights(ribbons, m.segments, loudnessScorer(track, ranges)).slice(0, KEEP);
+    m.highlights = keepPerMatch(ribbonHighlights(ribbons, m.segments, loudnessScorer(track, ranges)));
     setStage(m, 'score', 'done');
   } catch (err) {
     setStage(m, 'score', 'failed', String(err));

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { listVods, downloadVod } from '../lib/ytdlp.ts';
 import { probeDuration } from '../lib/ffmpeg.ts';
+import { removeLeftovers } from './clean.ts';
 import { newManifest, readManifest, sessionDir, setStage, writeManifest } from '../manifest.ts';
 import type { PipelineConfig, SessionManifest } from '../types.ts';
 
@@ -29,6 +30,7 @@ export async function fetchSource(config: PipelineConfig, m: SessionManifest): P
   try {
     await downloadVod(m.twitchUrl, out);
     m.sourceFile = out;
+    await removeLeftovers(sessionDir(config.dataDir, m.vodId));
     m.durationSec = await probeDuration(out);
     setStage(m, 'fetch', 'done');
   } catch (err) {

@@ -4,7 +4,10 @@ import { run } from '../lib/exec.ts';
 import { probeStartTime } from '../lib/ffmpeg.ts';
 import { classify, findGearsMatches, GEARS_OCR_FILTER, looksLikeGears, type FrameRead, type StateFrame } from '../lib/gears.ts';
 import { ocrKeyframes } from '../lib/keyframe-ocr.ts';
-import { classifyWz, findWarzoneMatches, looksLikeWarzone, placeLabel, readEndBanner, WARZONE_OCR_FILTER, type WzFrame } from '../lib/warzone.ts';
+import {
+  classifyWz, findWarzoneMatches, looksLikeWarzone, placementFromLabel, placeLabel, readEndBanner, RESULT_LOOKBACK_SEC, RESULT_OCR_FILTER, resultFromBanner,
+  secondBySquadsLeft, SQUADS_OCR_FILTER, WARZONE_OCR_FILTER, type WzFrame,
+} from '../lib/warzone.ts';
 import { sessionDir, setStage, writeManifest } from '../manifest.ts';
 import type { GameId, PipelineConfig, Segment, SessionManifest } from '../types.ts';
 
@@ -50,7 +53,7 @@ async function extractChunk(src: string, dir: string, chunkStart: number, startT
   await mkdir(frameDir, { recursive: true });
   const { stderr } = await run('ffmpeg', [
     '-hide_banner', '-v', 'info', '-skip_frame', 'nokey', '-ss', String(chunkStart), '-t', String(CHUNK_SEC + 1),
-    '-copyts', '-i', src, '-an', '-filter_complex', `showinfo,${GEARS_OCR_FILTER}`, '-vsync', '0',
+    '-copyts', '-i', src, '-an', '-filter_complex', `showinfo,scale=1280:720,${GEARS_OCR_FILTER}`, '-vsync', '0',
     path.join(frameDir, '%d.png'),
   ]);
   const frames: ChunkIndex['frames'] = [];
@@ -119,18 +122,65 @@ async function segmentWarzone(config: PipelineConfig, m: SessionManifest, deadli
   if (!looksLikeWarzone(frames)) {
     throw new Error('segment: title says Warzone but no plane or end screen was found. Check the title or the footage.');
   }
-  m.segments = findWarzoneMatches(frames);
-  // Read the VICTORY / placement banner from plain full-resolution crops around each end.
-  // The end screen was missed or its placement unreadable: look again at full resolution. A "left early" match
-  // gets a longer look back, since its end is the lobby and the summary screen is well before that.
-  for (const seg of m.segments) {
-    const label = seg.label ?? '';
-    const early = /\(left early\)$/.test(label);
-    if (!early && !/: placement not read$/.test(label)) continue;
-    const win = early ? { back: 60, step: 4, count: 16 } : undefined;
-    const p = await readEndBanner(m.sourceFile!, seg.end, path.join(dir, 'banner'), win);
-    if (p !== undefined) seg.label = `Casual Battle Royale: ${placeLabel(p)}`;
+  const segments = findWarzoneMatches(frames);
+  const startTime = await probeStartTime(m.sourceFile!);
+  const label = (p: number | undefined) => `Casual Battle Royale: ${placeLabel(p)}`;
+
+  // The result banner is stylised and the stacked OCR often misses it, so read it again on its own around every match end.
+  const banner = await ocrKeyframes({
+    src: m.sourceFile!,
+    dir: path.join(dir, 'result'),
+    startTime,
+    ranges: segments.map((s) => ({ start: Math.max(s.start, s.end - RESULT_LOOKBACK_SEC), end: s.end + 2 })),
+    filter: RESULT_OCR_FILTER,
+    psm: 6,
+    deadline,
+  });
+  if (banner === 'partial') return 'partial';
+  const enemyWon: { seg: (typeof segments)[number]; t: number }[] = [];
+  for (const seg of segments) {
+    const r = resultFromBanner(banner, seg.end);
+    if (!r) continue;
+    seg.resultAt = r.t;
+    if (r.place !== undefined) seg.label = label(r.place);
+    else if (placementFromLabel(seg.label) === undefined) enemyWon.push({ seg, t: r.t });
   }
+
+  // ENEMY VICTORY hides our place. The squads left counter settles whether we were the last ones standing against them.
+  if (enemyWon.length) {
+    const squads = await ocrKeyframes({
+      src: m.sourceFile!,
+      dir: path.join(dir, 'squads'),
+      startTime,
+      ranges: enemyWon.map((e) => ({ start: Math.max(0, e.t - 20), end: e.t })),
+      filter: SQUADS_OCR_FILTER,
+      psm: 7,
+      tessArgs: ['-c', 'tessedit_char_whitelist=0123456789'],
+      deadline,
+    });
+    if (squads === 'partial') return 'partial';
+    for (const { seg, t } of enemyWon) seg.label = label(secondBySquadsLeft(squads, t) ? 2 : undefined);
+  }
+
+  // Still nothing: the match summary and after action report, at full resolution. A "left early" match gets a longer
+  // look back, since its end is the lobby. Slow, so each answer is saved and the budget is checked in between.
+  const cacheFile = path.join(dir, 'end-banners.json');
+  let cache: Record<string, number | null> = {};
+  try {
+    cache = JSON.parse(await readFile(cacheFile, 'utf8'));
+  } catch {}
+  for (const seg of segments) {
+    if (placementFromLabel(seg.label) !== undefined || enemyWon.some((e) => e.seg === seg)) continue;
+    const key = String(Math.round(seg.end));
+    if (!(key in cache)) {
+      if (Date.now() > deadline - 45_000) return 'partial';
+      const early = /\(left early\)$/.test(seg.label ?? '');
+      cache[key] = (await readEndBanner(m.sourceFile!, seg.end, path.join(dir, 'banner'), early ? { back: 60, step: 4, count: 16 } : undefined)) ?? null;
+      await writeFile(cacheFile, JSON.stringify(cache));
+    }
+    if (cache[key] !== null) seg.label = label(cache[key]);
+  }
+  m.segments = segments;
 }
 
 export async function segment(config: PipelineConfig, m: SessionManifest): Promise<void | 'partial'> {

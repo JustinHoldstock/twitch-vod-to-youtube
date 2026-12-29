@@ -4,8 +4,11 @@
 // if a selector misses, look at the page and fix it here.
 //
 // Upload flow (upload dialog open after the creator picked the files):
-//   await __gnp.uploadAll(items)          // items = contents of <session>/upload.json
-//   -> fills title, description, "not made for kids", Private, verifies, saves each one
+//   __gnp.start(items)                    // items = the entries of ONE batch from <session>/upload.json
+//   -> returns at once, then fills title, description, "not made for kids", Private, verifies and saves each one
+//   __gnp.state()                         // poll this: { done, saved, total, problems }
+//   __gnp.start(failedItems)              // run again with only the ones in problems
+//   await __gnp.openUploadDialog()        // next batch: same tab, once state().done is true. Earlier uploads keep going
 //   await __gnp.progress()                // upload percent per file
 //   __gnp.rows()                          // titles, ids, visibility of the content list
 //
@@ -51,17 +54,35 @@ window.__gnp = {
     }
   },
 
-  /** Opens the details editor for one file in the multi-upload list and fills it. */
+  /** File name shown in the open details editor. */
+  shownFile() {
+    return this.dialog()?.innerText?.match(/Filename\s*\n+\s*([^\n]+)/)?.[1]?.trim();
+  },
+
+  /**
+   * Opens the details editor of one file and waits until it really shows that file. A file still marked "Waiting..."
+   * often ignores the first click, and an editor that opens late must never get the next file's title.
+   */
+  async open(fileName) {
+    for (let i = 0; i < 5; i++) {
+      await this.closeInfoDialog();
+      const edit = await this.waitFor(() =>
+        [...document.querySelectorAll('[aria-label]')].find((e) => e.getAttribute('aria-label') === 'Edit video ' + fileName),
+      );
+      if (this.shownFile() !== fileName) edit.click();
+      try {
+        return await this.waitFor(() => {
+          const d = this.dialog();
+          return d?.querySelector('#title-textarea #textbox') && this.shownFile() === fileName && d;
+        });
+      } catch {}
+    }
+    throw new Error('the editor for this file did not open');
+  },
+
+  /** Fills the details of one file in the multi-upload list. */
   async fill(fileName, title, desc) {
-    await this.closeInfoDialog();
-    const edit = await this.waitFor(() =>
-      [...document.querySelectorAll('[aria-label]')].find((e) => e.getAttribute('aria-label') === 'Edit video ' + fileName),
-    );
-    edit.click();
-    const d = await this.waitFor(() => {
-      const d = this.dialog();
-      return d?.querySelector('#title-textarea #textbox') && d;
-    });
+    const d = await this.open(fileName);
     await this.sleep(1000);
     this.setText(d.querySelector('#title-textarea #textbox'), title);
     this.setText(d.querySelector('#description-textarea #textbox'), desc);
@@ -101,19 +122,48 @@ window.__gnp = {
     return { saved: true, url, title: got.title };
   },
 
-  /** items: [{file, title, description}] from upload.json. */
+  /** items: [{file, title, description}] of one batch. Waits for all of them, so call it through start(). */
   async uploadAll(items) {
-    const out = [];
+    this.results = [];
+    this.total = items.length;
+    this.running = true;
     for (const it of items) {
       try {
         await this.fill(it.file, it.title, it.description);
-        out.push({ file: it.file, ...(await this.verifyAndSave(it.title, it.description)) });
+        this.results.push({ file: it.file, ...(await this.verifyAndSave(it.title, it.description)) });
       } catch (e) {
-        out.push({ file: it.file, error: String(e) });
+        this.results.push({ file: it.file, saved: false, error: String(e) });
       }
     }
     await this.closeInfoDialog();
-    return out;
+    this.running = false;
+    return this.results;
+  },
+
+  /** 15 files take several minutes, longer than one tool call. Starts the work in the page and returns. */
+  start(items) {
+    if (this.running) return 'still working on the last batch';
+    this.uploadAll(items);
+    return `started ${items.length}`;
+  },
+
+  state() {
+    const r = this.results ?? [];
+    return { done: !this.running, saved: r.filter((x) => x.saved).length, total: this.total ?? 0, problems: r.filter((x) => !x.saved) };
+  },
+
+  /** Opens the upload dialog for the next batch in the tab that already holds uploads. The creator then clicks Select files. */
+  async openUploadDialog() {
+    if (this.running) throw new Error('wait until state().done, or this batch loses its details');
+    await this.closeInfoDialog();
+    // The menu item is in the page before it can be clicked, so wait until it shows and give it a moment.
+    const item = () => [...document.querySelectorAll('tp-yt-paper-item[test-id="upload"]')].find((e) => e.offsetParent);
+    if (!item()) [...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Create' && b.offsetParent)?.click();
+    const upload = await this.waitFor(item);
+    await this.sleep(1000);
+    upload.click();
+    await this.waitFor(() => [...document.querySelectorAll('#select-files-button')].find((e) => e.offsetParent));
+    return 'ready for Select files';
   },
 
   progress() {

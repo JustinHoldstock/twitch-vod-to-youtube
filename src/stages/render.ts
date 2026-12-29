@@ -1,10 +1,18 @@
-import { mkdir, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { concat, cutEncode, cutQuality, cutVertical } from '../lib/ffmpeg.ts';
+import { Budget, concat, cutEncode, cutQuality, cutVertical } from '../lib/ffmpeg.ts';
 import { sessionDir, setStage, writeManifest } from '../manifest.ts';
 import type { Highlight, OutputItem, PipelineConfig, SessionManifest } from '../types.ts';
 
 const pad = (n: number) => String(n).padStart(2, '0');
+
+async function finished(file: string): Promise<boolean> {
+  try {
+    return (await stat(file)).size > 0;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Renders `file` once. Writes to a temp name and renames when finished, so a run
@@ -12,9 +20,7 @@ const pad = (n: number) => String(n).padStart(2, '0');
  * Calling render again picks up where the last call stopped.
  */
 async function once(file: string, make: (tmp: string) => Promise<void>): Promise<void> {
-  try {
-    if ((await stat(file)).size > 0) return;
-  } catch {}
+  if (await finished(file)) return;
   const tmp = file.replace(/\.mp4$/, '.tmp.mp4');
   await make(tmp);
   await rename(tmp, file);
@@ -33,7 +39,11 @@ function pickHighlights(all: Highlight[], budgetSec: number): Highlight[] {
   return picked.sort((a, b) => a.start - b.start);
 }
 
-export async function render(config: PipelineConfig, m: SessionManifest): Promise<void> {
+/**
+ * Renders in batches that fit one shell call: Shorts first, since those get reviewed, then the matches.
+ * Returns 'partial' when the next job would not fit, so the caller just runs it again.
+ */
+export async function render(config: PipelineConfig, m: SessionManifest): Promise<void | 'partial'> {
   if (!m.sourceFile) throw new Error('render: no source file, run fetch first');
   const src = m.sourceFile;
   const out = path.join(sessionDir(config.dataDir, m.vodId), 'outputs');
@@ -43,16 +53,43 @@ export async function render(config: PipelineConfig, m: SessionManifest): Promis
   setStage(m, 'render', 'running');
   await writeManifest(config.dataDir, m);
 
-  const outputs: OutputItem[] = [];
+  const budget = new Budget(Math.min(Date.now() + Number(process.env.GNP_BUDGET_SEC ?? 160) * 1000, Number(process.env.GNP_DEADLINE ?? Infinity)));
+  const matches: OutputItem[] = [];
+  const reels: OutputItem[] = [];
+  const shorts: OutputItem[] = [];
+  const partial = async (): Promise<'partial'> => {
+    const left = (dir: string, of: number) => readdir(path.join(out, dir)).then((l) => `${l.filter((n) => /^\d\d(-[a-z-]+)?\.mp4$/.test(n)).length}/${of}`);
+    console.log(`render: Shorts ${await left('shorts', shortCandidates.length)}, matches ${await left('matches', m.segments.length)}`);
+    return 'partial';
+  };
+  const flagged = m.highlights.some((h) => h.use?.length);
+  const shortCandidates = flagged
+    ? m.highlights.filter((h) => h.use?.includes('short')).sort((a, b) => a.start - b.start)
+    : m.segments
+        .flatMap((seg) => m.highlights.filter((h) => h.segmentIndex === seg.index && (h.killEvidence === undefined || h.killEvidence > 0)).sort((a, b) => b.score - a.score).slice(0, config.shorts.perMatch))
+        .sort((a, b) => a.start - b.start);
   try {
+    for (const [i, h] of shortCandidates.entries()) {
+      const end = Math.min(h.end, h.start + config.shorts.maxSeconds);
+      const file = path.join(out, 'shorts', `${pad(i)}.mp4`);
+      if (!(await finished(file))) {
+        if (!budget.fits('short', end - h.start)) return await partial();
+        await budget.run('short', end - h.start, () => once(file, (tmp) => cutVertical(src, tmp, h.start, end, config.shorts.width, config.shorts.height)));
+      }
+      shorts.push({ id: `${m.vodId}-short-${i}`, kind: 'short', file, durationSec: end - h.start, review: 'pending' });
+    }
+
     // No full-night upload: matches, an optional reel and Shorts only.
     for (const s of m.segments) {
       const file = path.join(out, 'matches', `${pad(s.index + 1)}-${s.game}.mp4`);
-      await once(file, (tmp) => cutQuality(src, tmp, s.start, s.end, `${file}.chunks`));
-      outputs.push({ id: `${m.vodId}-match-${s.index}`, kind: 'match', file, durationSec: s.end - s.start, review: 'pending', ...(s.label ? { title: s.label } : {}) });
+      if (!(await finished(file))) {
+        const tmp = file.replace(/\.mp4$/, '.tmp.mp4');
+        if ((await cutQuality(src, tmp, s.start, s.end, `${file}.chunks`, budget)) === 'partial') return await partial();
+        await rename(tmp, file);
+      }
+      matches.push({ id: `${m.vodId}-match-${s.index}`, kind: 'match', file, durationSec: s.end - s.start, review: 'pending', ...(s.label ? { title: s.label } : {}) });
     }
 
-    const flagged = m.highlights.some((h) => h.use?.length);
     const forReel = flagged ? m.highlights.filter((h) => h.use?.includes('reel')) : m.highlights;
     const reel = config.highlights.targetSeconds > 0 ? pickHighlights(forReel, config.highlights.targetSeconds) : [];
     if (reel.length) {
@@ -67,20 +104,11 @@ export async function render(config: PipelineConfig, m: SessionManifest): Promis
       const file = path.join(out, 'highlights.mp4');
       await once(file, (tmp) => concat(list, tmp));
       const durationSec = reel.reduce((t, h) => t + h.end - h.start, 0);
-      outputs.push({ id: `${m.vodId}-reel`, kind: 'highlight-reel', file, durationSec, review: 'pending' });
-    }
-
-    const shortCandidates = flagged
-      ? m.highlights.filter((h) => h.use?.includes('short')).sort((a, b) => a.start - b.start)
-      : [...m.highlights].sort((a, b) => b.score - a.score).slice(0, config.shorts.count);
-    for (const [i, h] of shortCandidates.entries()) {
-      const end = Math.min(h.end, h.start + config.shorts.maxSeconds);
-      const file = path.join(out, 'shorts', `${pad(i)}.mp4`);
-      await once(file, (tmp) => cutVertical(src, tmp, h.start, end, config.shorts.width, config.shorts.height));
-      outputs.push({ id: `${m.vodId}-short-${i}`, kind: 'short', file, durationSec: end - h.start, review: 'pending' });
+      reels.push({ id: `${m.vodId}-reel`, kind: 'highlight-reel', file, durationSec, review: 'pending' });
     }
 
     // Keep copy, review state and YouTube ids from an earlier render of the same outputs.
+    const outputs = [...matches, ...reels, ...shorts];
     const prev = new Map(m.outputs.map((o) => [o.id, o]));
     m.outputs = outputs.map((o) => {
       const p = prev.get(o.id);

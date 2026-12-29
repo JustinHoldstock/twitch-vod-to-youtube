@@ -28,7 +28,7 @@ Host specific things to expect on Windows: set the PC to never sleep while uploa
 
 Open a chat with this folder connected and say: **I just finished streaming. Run the pipeline.**
 
-Claude finds the VOD, cuts matches, picks Shorts, drafts titles, and walks you through the YouTube upload. You pick the files in the native file picker, because the browser pane cannot attach large local files. Everything uploads Private. You tell Claude which videos to publish.
+Claude finds the VOD, cuts matches, picks Shorts, drafts titles, and walks you through the YouTube upload. You pick the files in the native file picker, one folder of 15 at a time, because the browser pane cannot attach large local files. Everything uploads Private. You tell Claude which videos to publish.
 
 ## Things to know
 
@@ -53,4 +53,5 @@ Run the `game-night-setup` skill: `.claude/skills/game-night-setup/SKILL.md`. Re
 | `src/` | The pipeline code (TypeScript) |
 | `scripts/check-env.sh` | Compatibility check run first during setup |
 | `scripts/studio/helpers.js` | The YouTube Studio automation helpers |
-| `docs/` | How to add your game, how the built-in detectors work, roadmap |
+| `docs/` | How to add your game, how the built-in detectors work, optional YouTube API setup, roadmap |
+| `PRIVACY.md` | Privacy policy for the YouTube API client, usable as the consent screen's privacy link |

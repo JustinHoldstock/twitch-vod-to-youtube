@@ -13,7 +13,7 @@ export function isYtdlpLeftover(name: string): boolean {
 }
 
 /** Removes yt-dlp leftovers from one session folder. Returns how many files and bytes went. */
-async function removeLeftovers(dir: string): Promise<{ count: number; bytes: number }> {
+export async function removeLeftovers(dir: string): Promise<{ count: number; bytes: number }> {
   let count = 0;
   let bytes = 0;
   let names: string[] = [];
